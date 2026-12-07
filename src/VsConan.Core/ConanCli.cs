@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -65,6 +67,35 @@ public sealed class ConanCli
         return result.StandardOutput.Trim();
     }
 
+    /// <summary>Conan's version (<c>conan --version</c>), or null if its output isn't understood.</summary>
+    public async Task<Version?> VersionAsync(CancellationToken cancellationToken)
+    {
+        var result = await RunAsync(new[] { "--version" }, cancellationToken).ConfigureAwait(false);
+        if (result.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"'conan --version' failed with exit code {result.ExitCode}.");
+        }
+
+        return ParseVersion(result.StandardOutput);
+    }
+
+    /// <summary>
+    /// The folders of the workspace's packages (<c>conan workspace info</c>, run in
+    /// <see cref="WorkingDirectory"/>), as full paths. Conan reports them even when conanws.py
+    /// computes them.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> WorkspacePackageFoldersAsync(CancellationToken cancellationToken)
+    {
+        var result = await RunAsync(new[] { "workspace", "info", "--format=json" }, cancellationToken).ConfigureAwait(false);
+        var folders = result.ExitCode == 0 ? ParseWorkspacePackageFolders(result.StandardOutput) : null;
+        if (folders is null)
+        {
+            throw new InvalidOperationException($"'conan workspace info' failed with exit code {result.ExitCode}.");
+        }
+
+        return folders;
+    }
+
     private Task<ProcessResult> RunAsync(IEnumerable<string> arguments, CancellationToken cancellationToken) =>
         ProcessRunner.RunAsync(Executable, arguments, WorkingDirectory, null, cancellationToken);
 
@@ -108,6 +139,44 @@ public sealed class ConanCli
     internal static IReadOnlyList<string> ParseProfileList(string json)
     {
         return JsonConvert.DeserializeObject<List<string>>(json) ?? new List<string>();
+    }
+
+    /// <summary>Reads "Conan version 2.35.0" (<c>conan --version</c>).</summary>
+    internal static Version? ParseVersion(string output)
+    {
+        var match = Regex.Match(output, @"(\d+)\.(\d+)(?:\.(\d+))?");
+        return match.Success
+            ? new Version(int.Parse(match.Groups[1].Value), int.Parse(match.Groups[2].Value),
+                match.Groups[3].Success ? int.Parse(match.Groups[3].Value) : 0)
+            : null;
+    }
+
+    /// <summary>
+    /// Reads the package folders from <c>conan workspace info --format=json</c>:
+    /// <c>{ "folder": "&lt;root&gt;", "packages": [ { "path": "liba", "ref": "liba/0.1" } ] }</c>,
+    /// where a path is relative to the root unless it's absolute. Null if the output isn't understood.
+    /// </summary>
+    internal static IReadOnlyList<string>? ParseWorkspacePackageFolders(string json)
+    {
+        try
+        {
+            var info = JObject.Parse(json);
+            var root = (string?)info["folder"];
+            if (root is null)
+            {
+                return null;
+            }
+
+            return (info["packages"] as JArray ?? new JArray())
+                .Select(package => (string?)package["path"])
+                .Where(path => !string.IsNullOrEmpty(path))
+                .Select(path => Path.GetFullPath(Path.Combine(root, path!)))
+                .ToList();
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidCastException or InvalidOperationException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Reads the consumer's (node "0") generators folder from <c>conan install --format=json</c>.</summary>

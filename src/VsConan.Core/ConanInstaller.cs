@@ -34,7 +34,7 @@ public sealed class ProfileInstallResult
 }
 
 /// <summary>
-/// Runs <c>conan install</c> for each selected host profile. Each install writes the profile's
+/// Runs <c>conan install</c> (for a workspace, <c>conan workspace super-install</c>) for each selected host profile. Each install writes the profile's
 /// own CMakePresets.json; <see cref="DependencySync"/> then lists them in CMakeUserPresets.json.
 /// </summary>
 public sealed class ConanInstaller
@@ -58,9 +58,13 @@ public sealed class ConanInstaller
         foreach (var profile in settings.HostProfiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            onOutput($"========== conan install: profile '{profile}' ==========");
+            var command = project.IsWorkspace ? "conan workspace super-install" : "conan install";
+            onOutput($"========== {command}: profile '{profile}' ==========");
 
-            var request = new ConanInstallRequest(project.RootDirectory, profile, settings.BuildProfile);
+            var request = new ConanInstallRequest(project.RootDirectory, profile, settings.BuildProfile)
+            {
+                Workspace = project.IsWorkspace,
+            };
             results.Add(await _cli.InstallAsync(request, onOutput, cancellationToken).ConfigureAwait(false));
         }
 

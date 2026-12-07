@@ -9,7 +9,7 @@ namespace VsConan.Core;
 
 /// <summary>
 /// Watches a project's Conan inputs while its folder is open: the conanfile, conan.lock,
-/// conandata.yml and .conanrc in the project folder, plus the profiles in the project's Conan home.
+/// conandata.yml, a workspace's conanws.py and conanws.yml, and .conanrc in the project folder, plus the profiles in the project's Conan home.
 /// A burst of changes is reported once, <see cref="DebounceInterval"/> after the last. A report
 /// only means "check": the receiver compares fingerprints, so saves that change nothing are ignored there.
 /// </summary>
@@ -18,7 +18,8 @@ public sealed class ConanInputWatcher : IDisposable
     public static readonly TimeSpan DefaultDebounceInterval = TimeSpan.FromSeconds(2);
 
     private static readonly HashSet<string> WatchedNames = new(
-        InstallFingerprint.InputFileNames.Concat(new[] { ".conanrc" }), StringComparer.OrdinalIgnoreCase);
+        InstallFingerprint.InputFileNames.Concat(ConanProject.WorkspaceFileNames).Concat(new[] { ".conanrc" }),
+        StringComparer.OrdinalIgnoreCase);
 
     private readonly string _projectDirectory;
     private readonly Func<CancellationToken, Task<string?>> _resolveConanHome;

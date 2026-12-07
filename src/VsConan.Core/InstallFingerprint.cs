@@ -10,10 +10,11 @@ namespace VsConan.Core;
 /// <summary>What Conan reports for the project folder, for the fingerprint.</summary>
 public sealed class ResolvedConanInputs
 {
-    public ResolvedConanInputs(string home, IReadOnlyList<string> profiles)
+    public ResolvedConanInputs(string home, IReadOnlyList<string> profiles, IReadOnlyList<string>? workspacePackageFolders = null)
     {
         Home = home;
         Profiles = profiles;
+        WorkspacePackageFolders = workspacePackageFolders ?? Array.Empty<string>();
     }
 
     /// <summary><c>conan config home</c> (a .conanrc in the project folder or a parent, or CONAN_HOME).</summary>
@@ -21,12 +22,17 @@ public sealed class ResolvedConanInputs
 
     /// <summary><c>conan profile show</c> output for each host profile, in order.</summary>
     public IReadOnlyList<string> Profiles { get; }
+
+    /// <summary>For a workspace, its packages' folders (<c>conan workspace info</c>), in order; otherwise empty.</summary>
+    public IReadOnlyList<string> WorkspacePackageFolders { get; }
 }
 
 /// <summary>
 /// A hash of everything that decides what <c>conan install</c> produces, so the install can be
 /// skipped when nothing has changed:
-/// the conanfile, conan.lock and conandata.yml; the Conan home in use (so switching it counts);
+/// the conanfile, conan.lock and conandata.yml (for a workspace, conanws.py and conanws.yml, the
+/// root's conan.lock and conandata.yml, and those files and the conanfile of every package, since
+/// the super-install resolves their requirements); the Conan home in use (so switching it counts);
 /// and the selected profiles as Conan resolves them (<c>conan profile show</c>), so edits to a
 /// profile or to a profile it includes count, and edits to unrelated profiles don't.
 /// </summary>
@@ -62,10 +68,31 @@ public static class InstallFingerprint
         }
 
         Add(FormatVersion);
-        AddFile(project.ConanfilePath);
+        if (project.IsWorkspace)
+        {
+            foreach (var name in ConanProject.WorkspaceFileNames)
+            {
+                AddFile(Path.Combine(project.RootDirectory, name));
+            }
+        }
+        else
+        {
+            AddFile(project.ConanfilePath);
+        }
+
         foreach (var name in InputFileNames.Where(name => !name.StartsWith("conanfile.", StringComparison.Ordinal)))
         {
             AddFile(Path.Combine(project.RootDirectory, name));
+        }
+
+        // Only for a workspace, so a conanfile project's fingerprint is what it was before workspaces.
+        foreach (var folder in resolved.WorkspacePackageFolders)
+        {
+            Add("package:" + folder);
+            foreach (var name in InputFileNames)
+            {
+                AddFile(Path.Combine(folder, name));
+            }
         }
 
         Add("home:" + resolved.Home);

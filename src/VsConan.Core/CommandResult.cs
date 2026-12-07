@@ -174,11 +174,11 @@ public sealed class ProjectStatus
         };
         var state = VsConanState.Load(directory);
         status.CMakeUsage = state.CMakeUsageOf(settings.HostProfiles);
-        status.Hints = status.CreateHints(pausedByVsConan: state.CMakeGateClosed);
+        status.Hints = status.CreateHints(project, pausedByVsConan: state.CMakeGateClosed);
         return status;
     }
 
-    private List<string>? CreateHints(bool pausedByVsConan)
+    private List<string>? CreateHints(ConanProject project, bool pausedByVsConan)
     {
         var hints = new List<string>();
         if (HostProfiles.Count == 0)
@@ -194,9 +194,9 @@ public sealed class ProjectStatus
             hints.Add(CallerHints.OutOfDate);
         }
 
-        if (!UsesCmakeLayout)
+        if (CallerHints.Layout(project) is { } layout)
         {
-            hints.Add(CallerHints.NoCmakeLayout);
+            hints.Add(layout);
         }
 
         if (CMakePaused && !pausedByVsConan)
@@ -211,7 +211,7 @@ public sealed class ProjectStatus
 /// <summary>The outcome of an install run by automation.</summary>
 public sealed class InstallReport
 {
-    /// <summary>upToDate, installed, partiallyFailed or userPresetsNotOwned.</summary>
+    /// <summary>upToDate, installed, partiallyFailed, userPresetsNotOwned or conanTooOld.</summary>
     [JsonProperty("outcome")]
     public string Outcome { get; set; } = string.Empty;
 
@@ -237,6 +237,7 @@ public sealed class InstallReport
             SyncOutcome.UpToDate => "upToDate",
             SyncOutcome.Installed => "installed",
             SyncOutcome.PartiallyFailed => "partiallyFailed",
+            SyncOutcome.ConanTooOld => "conanTooOld",
             _ => "userPresetsNotOwned",
         },
         Profiles = result.Profiles
@@ -262,6 +263,11 @@ public sealed class InstallReport
             hints.Add(CallerHints.UserPresetsNotOwned);
         }
 
+        if (result.Outcome == SyncOutcome.ConanTooOld)
+        {
+            hints.Add(CallerHints.ConanTooOld);
+        }
+
         var failed = result.Profiles.Where(p => !p.Succeeded).Select(p => p.Profile).ToList();
         if (failed.Count > 0)
         {
@@ -272,15 +278,16 @@ public sealed class InstallReport
             .Where(p => p.Succeeded && (p.PresetsFile is null || !File.Exists(p.PresetsFile)))
             .Select(p => p.Profile)
             .ToList();
-        if (withoutPresets.Count > 0)
+        // A workspace without a root conanfile has its own hint, which says why there are no presets.
+        if (withoutPresets.Count > 0 && project.HasRootConanfile)
         {
             hints.Add(CallerHints.NoPresets(withoutPresets));
         }
 
         // Only worth saying when Conan ran: an up-to-date install got its presets some other way.
-        if (result.Profiles.Count > 0 && !project.UsesCmakeLayout)
+        if (result.Profiles.Count > 0 && CallerHints.Layout(project) is { } layout)
         {
-            hints.Add(CallerHints.NoCmakeLayout);
+            hints.Add(layout);
         }
 
         return hints.Count > 0 ? hints : null;
@@ -320,6 +327,28 @@ internal static class CallerHints
     public const string OutOfDate =
         "The installed dependencies don't match the conanfile, conan.lock, conandata.yml or the selected profiles, "
         + "or haven't been installed yet. Run Conan.InstallDependencies.";
+
+    /// <summary>What's missing from how the project lays out its build, or null if nothing is.</summary>
+    public static string? Layout(ConanProject project) =>
+        !project.HasRootConanfile ? NoRootConanfile
+        : project.UsesCmakeLayout ? null
+        : project.IsWorkspace ? WorkspaceNoCmakeLayout
+        : NoCmakeLayout;
+
+    public const string NoRootConanfile =
+        "The workspace's conanws.py doesn't appear to define root_conanfile() (or there is only a conanws.yml), "
+        + "so its super-install generates no toolchain or presets and Visual Studio has no configuration. "
+        + "In conanws.py, have a Workspace subclass return from root_conanfile() a ConanFile with settings, "
+        + "the CMakeToolchain and CMakeDeps generators and cmake_layout(self) in layout(), as 'conan new workspace' generates.";
+
+    public const string WorkspaceNoCmakeLayout =
+        "The workspace's conanws.py doesn't appear to use cmake_layout. Call cmake_layout(self) in layout() of the "
+        + "ConanFile its root_conanfile() returns: VsConan names each profile's build folder and presets through it, "
+        + "and without it the presets of different profiles have the same names.";
+
+    public static string ConanTooOld =>
+        $"Nothing was installed: this folder is a Conan workspace, which needs Conan {DependencySync.MinimumWorkspaceConanVersion} "
+        + "or later, and an older Conan is on PATH. Ask the user to upgrade Conan (e.g. pip install -U conan), then run Conan.InstallDependencies again.";
 
     public const string NoCmakeLayout =
         "The conanfile doesn't appear to use cmake_layout. Add it (cmake_layout(self) in layout() of a conanfile.py, "

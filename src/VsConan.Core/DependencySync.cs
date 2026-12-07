@@ -20,6 +20,9 @@ public enum SyncOutcome
 
     /// <summary>A hand-written CMakeUserPresets.json is in the way; nothing ran.</summary>
     UserPresetsNotOwned,
+
+    /// <summary>The project is a workspace and Conan is older than <see cref="DependencySync.MinimumWorkspaceConanVersion"/>; nothing ran.</summary>
+    ConanTooOld,
 }
 
 public sealed class SyncResult
@@ -42,6 +45,12 @@ public sealed class SyncResult
 /// </summary>
 public sealed class DependencySync
 {
+    /// <summary>
+    /// The first Conan with workspaces on by default (experimental, no longer behind
+    /// CONAN_WORKSPACE_ENABLE), whose <c>workspace super-install</c> VsConan uses.
+    /// </summary>
+    public static readonly Version MinimumWorkspaceConanVersion = new(2, 35, 0);
+
     private readonly ConanCli _cli;
 
     public DependencySync(ConanCli cli)
@@ -66,7 +75,10 @@ public sealed class DependencySync
                 profiles.Add(await cli.ShowProfilesAsync(host, settings.BuildProfile, cancellationToken).ConfigureAwait(false));
             }
 
-            return InstallFingerprint.Compute(project, settings, new ResolvedConanInputs(home, profiles));
+            var packages = project.IsWorkspace
+                ? await cli.WorkspacePackageFoldersAsync(cancellationToken).ConfigureAwait(false)
+                : null;
+            return InstallFingerprint.Compute(project, settings, new ResolvedConanInputs(home, profiles, packages));
         }
         catch (InvalidOperationException)
         {
@@ -77,7 +89,7 @@ public sealed class DependencySync
     /// <summary>
     /// True if the last successful install still matches the conanfile, conan.lock, conandata.yml and
     /// the Conan home and selected profiles as Conan resolves them now. Runs 'conan config home' and
-    /// 'conan profile show' (once per host profile).
+    /// 'conan profile show' (once per host profile), and for a workspace 'conan workspace info'.
     /// </summary>
     public static async Task<bool> IsUpToDateAsync(
         ConanProject project, VsConanSettings settings, ConanCli cli, CancellationToken cancellationToken)
@@ -133,6 +145,19 @@ public sealed class DependencySync
         {
             gate.Open();
             return new SyncResult(SyncOutcome.UpToDate, Array.Empty<ProfileInstallResult>());
+        }
+
+        if (project.IsWorkspace)
+        {
+            var version = await _cli.VersionAsync(cancellationToken).ConfigureAwait(false);
+            if (version is null || version < MinimumWorkspaceConanVersion)
+            {
+                onOutput($"This folder is a Conan workspace, which needs Conan {MinimumWorkspaceConanVersion} or later; "
+                    + $"this is Conan {version?.ToString() ?? "of an unknown version"}. Upgrade it (e.g. pip install -U conan), "
+                    + "then install again.");
+                gate.Open();
+                return new SyncResult(SyncOutcome.ConanTooOld, Array.Empty<ProfileInstallResult>());
+            }
         }
 
         if (!UserPresetsFile.CanWrite(directory))

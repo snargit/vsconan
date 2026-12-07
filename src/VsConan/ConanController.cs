@@ -41,7 +41,7 @@ internal sealed class ConanController
     }
 
     /// <summary>
-    /// True when the open folder is one VsConan manages (conanfile + CMakeLists.txt). Checked live,
+    /// True when the open folder is one VsConan manages (conanfile or Conan workspace, and CMakeLists.txt). Checked live,
     /// so the commands appear as soon as the files are added.
     /// </summary>
     public bool IsActive => ConanProject.IsConanCMakeProject(_openFolder);
@@ -403,7 +403,12 @@ internal sealed class ConanController
             var willInstall = force || !await DependencySync.IsUpToDateAsync(project, settings, cli, cancellationToken);
             if (willInstall)
             {
-                if (!project.UsesCmakeLayout)
+                if (!project.HasRootConanfile)
+                {
+                    _output.WriteLine($"Warning: {project.ConanfilePath} doesn't appear to define root_conanfile(). "
+                        + "Without it, the workspace's install generates no CMake toolchain or presets for Visual Studio.");
+                }
+                else if (!project.UsesCmakeLayout)
                 {
                     _output.WriteLine($"Warning: {project.ConanfilePath} doesn't appear to use cmake_layout. "
                         + "Without it, CMake presets for different profiles will have clashing names.");
@@ -432,6 +437,7 @@ internal sealed class ConanController
                 {
                     SyncOutcome.Installed => "Conan: dependencies installed",
                     SyncOutcome.PartiallyFailed => $"Conan: {failed} of {result.Profiles.Count} profile(s) failed",
+                    SyncOutcome.ConanTooOld => "Conan: workspaces need a newer Conan",
                     _ => "Conan: install skipped",
                 });
             }
@@ -621,7 +627,7 @@ internal sealed class ConanController
             _output.WriteLine(string.IsNullOrEmpty(directory)
                 ? "No folder is open. Open the folder containing your conanfile (File > Open > Folder)."
                 : $"'{directory}' isn't a Conan CMake project: it needs a conanfile.py or conanfile.txt "
-                    + "and a CMakeLists.txt at its root.");
+                    + "(or a Conan workspace's conanws.py or conanws.yml) and a CMakeLists.txt at its root.");
             await _output.ActivateAsync();
         }
 
@@ -630,7 +636,7 @@ internal sealed class ConanController
 
     private void ReportResult(SyncResult result)
     {
-        if (result.Outcome is SyncOutcome.UpToDate or SyncOutcome.UserPresetsNotOwned)
+        if (result.Outcome is SyncOutcome.UpToDate or SyncOutcome.UserPresetsNotOwned or SyncOutcome.ConanTooOld)
         {
             return;
         }

@@ -3,7 +3,8 @@ using System.Collections.Generic;
 namespace VsConan.Core;
 
 /// <summary>
-/// Arguments for a single <c>conan install</c> of one host profile.
+/// Arguments for a single install of one host profile: <c>conan install</c>, or for a workspace
+/// <c>conan workspace super-install</c>, which takes the same options.
 /// </summary>
 public sealed class ConanInstallRequest
 {
@@ -25,11 +26,17 @@ public sealed class ConanInstallRequest
 
     public bool BuildMissing { get; set; } = true;
 
+    /// <summary>
+    /// Install a Conan workspace as one project: its packages' external dependencies, with the
+    /// generators of conanws.py's root conanfile. Conan finds the workspace from the working
+    /// directory, so the command takes no folder.
+    /// </summary>
+    public bool Workspace { get; set; }
+
     public IReadOnlyList<string> BuildArguments()
     {
-        var args = new List<string>
+        var args = new List<string>(Workspace ? new[] { "workspace", "super-install" } : new[] { "install", ProjectDirectory })
         {
-            "install", ProjectDirectory,
             "-pr:h", HostProfile,
             "-pr:b", BuildProfile,
             // Put the profile name into cmake_layout's build folder and preset names

@@ -35,7 +35,9 @@ internal sealed class ProfileSelectionDialog : DialogWindow
         {
             panel.Children.Add(new TextBlock
             {
-                Text = $"This folder has a {System.IO.Path.GetFileName(firstRunProject.ConanfilePath)} and a CMakeLists.txt. "
+                Text = (firstRunProject.IsWorkspace
+                        ? $"This folder is a Conan workspace ({System.IO.Path.GetFileName(firstRunProject.ConanfilePath)}) with a CMakeLists.txt. "
+                        : $"This folder has a {System.IO.Path.GetFileName(firstRunProject.ConanfilePath)} and a CMakeLists.txt. ")
                     + "VsConan can install its Conan dependencies so Visual Studio's CMake integration can configure "
                     + "and build it. CMake is paused until you choose.\n\n"
                     + "You can change this later from Tools > Conan.",
