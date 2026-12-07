@@ -6,6 +6,7 @@ A minimal setup for trying VsConan by hand. It's fully local and needs no Conan 
 | --- | --- |
 | `greeting/` | Upstream dependency: a small static library packaged as a Conan recipe (`greeting/0.1`). |
 | `hello-app/` | The project to open in Visual Studio: `conanfile.txt` (requires `greeting/0.1`, uses `cmake_layout`) and a `CMakeLists.txt`. |
+| `workspace/` | A Conan workspace to open in Visual Studio: the packages `banner` (a library that requires `greeting/0.1`) and `app` (an executable that requires `banner/0.1`), built as one CMake project. Needs Conan 2.35 or later. |
 
 ## Try it
 
@@ -41,9 +42,29 @@ A minimal setup for trying VsConan by hand. It's fully local and needs no Conan 
   manages it too. Open `samples` itself to check that VsConan does nothing there: the folder has
   neither file at its root.
 
+## Try the workspace
+
+1. Export `greeting` as in step 1 above, if you haven't already.
+2. Open `samples/workspace` with **File > Open > Folder**. Its root has a `conanws.py` and a
+   `conanws.yml`, which make it a Conan workspace, and a `CMakeLists.txt`.
+3. Pick profiles as before. For each one, VsConan runs `conan workspace super-install`, which
+   installs `greeting` (the only package from outside the workspace) and writes the presets of
+   the root conanfile that `conanws.py` defines.
+4. Pick a `conan-<profile>-<build type>` configuration, then build and run `app.exe`. CMake
+   builds `banner` and `app` from their folders, and `app` prints its greeting in a banner.
+
+Things to check:
+
+- Edit `banner/conanfile.py` (e.g. add a blank line). The info bar should say that
+  `banner\conanfile.py` changed and offer to install.
+- Run **Tools > Conan > Show Status**. In the status it prints to the **Conan** output pane,
+  `kind` is `workspace` and `workspacePackages` lists the `banner` and `app` folders.
+- Open `samples/workspace/banner` on its own. VsConan manages it as an ordinary conanfile
+  project.
+
 ## Resetting
 
-To start over, remove the generated files from `hello-app` (`build/`, `CMakeUserPresets.json`, and
-`.vs/` for VsConan's state and the CMake pause). Deleting `.vs/VsConan/` alone is enough to see the
+To start over, remove the generated files from `hello-app` or `workspace` (`build/`,
+`CMakeUserPresets.json`, and `.vs/` for VsConan's state and the CMake pause). Deleting `.vs/VsConan/` alone is enough to see the
 first-run window again. To remove the package from the cache, run
 `conan remove "greeting/*" -c`.

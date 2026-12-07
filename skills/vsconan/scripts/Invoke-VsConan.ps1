@@ -183,9 +183,9 @@ while ($true) {
     catch {
         if ((Get-Date) -gt $deadline) {
             $managed = (Test-Path (Join-Path $target 'CMakeLists.txt')) -and
-                ((Test-Path (Join-Path $target 'conanfile.py')) -or (Test-Path (Join-Path $target 'conanfile.txt')))
+                (@('conanfile.py', 'conanfile.txt', 'conanws.py', 'conanws.yml') | Where-Object { Test-Path (Join-Path $target $_) })
             if (-not $managed) {
-                Fail "VsConan doesn't manage ${target}: its root needs a conanfile.py or conanfile.txt and a CMakeLists.txt."
+                Fail "VsConan doesn't manage ${target}: its root needs a CMakeLists.txt and a conanfile.py, conanfile.txt, conanws.py or conanws.yml."
             }
             Fail "$name couldn't run (VsConan is still loading, or a dialog is open in Visual Studio): $($_.Exception.Message)"
         }

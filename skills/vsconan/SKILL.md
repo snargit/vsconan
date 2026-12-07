@@ -2,9 +2,10 @@
 name: vsconan
 description: >-
   Use when working on a C++ CMake folder opened in Visual Studio (File > Open > Folder) whose root
-  has a conanfile.py or conanfile.txt and a CMakeLists.txt, with the VsConan extension installed:
-  adding, removing or upgrading Conan dependencies, changing conanfile options, conan.lock or
-  conandata.yml, choosing Conan profiles, installing dependencies, or when Visual Studio's CMake is
+  has a CMakeLists.txt and a conanfile.py, conanfile.txt or Conan workspace (conanws.py,
+  conanws.yml), with the VsConan extension installed: adding, removing or upgrading Conan
+  dependencies, changing conanfile options, conan.lock or conandata.yml, editing a workspace's
+  packages, choosing Conan profiles, installing dependencies, or when Visual Studio's CMake is
   paused, has no conan-* configurations, or configures without the Conan toolchain. Installs go
   through VsConan's commands instead of running conan install in a shell.
 license: MIT
@@ -21,9 +22,10 @@ A `conan install` run in a shell skips all of that. Visual Studio reconfigures i
 the install, and the presets VsConan publishes go stale. So **install through VsConan's commands,
 never with `conan install`.**
 
-VsConan only manages a folder opened with File > Open > Folder whose root has both a conanfile
-and a `CMakeLists.txt`. For anything else (a `.sln`, or a conanfile in a subfolder) it does
-nothing, and this skill doesn't apply.
+VsConan only manages a folder opened with File > Open > Folder whose root has a
+`CMakeLists.txt` and either a conanfile or a Conan workspace file (`conanws.py`, `conanws.yml`).
+For anything else (a `.sln`, or a conanfile in a subfolder) it does nothing, and this skill
+doesn't apply. For a workspace, also read [Conan workspaces](#conan-workspaces).
 
 ## How to run VsConan's commands
 
@@ -59,12 +61,13 @@ Pick the first of these ways to run them that you have:
 
 A result has `state` (`succeeded` or `failed`), `error` when it failed, and `result`:
 
-- **Status** (`ShowStatus`, `SelectProfiles`): `hostProfiles`, `buildProfile`,
-  `availableProfiles`, `upToDate`, `installing`, `cmakePaused`, `usesCmakeLayout` and
-  `configurePresets`.
+- **Status** (`ShowStatus`, `SelectProfiles`): `kind` (`conanfile` or `workspace`),
+  `conanfile`, `workspacePackages` (a workspace's package folders), `hostProfiles`,
+  `buildProfile`, `availableProfiles`, `upToDate`, `installing`, `cmakePaused`,
+  `usesCmakeLayout` and `configurePresets`.
 - **Install report** (`InstallDependencies`): `outcome` is `installed`, `upToDate`,
-  `partiallyFailed` or `userPresetsNotOwned`. It also has `profiles` (the ones Conan ran for)
-  and `configurePresets`. Each profile has `succeeded`, plus `errorOutput` (the end of Conan's
+  `partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`. It also has `profiles` (the ones
+  Conan ran for) and `configurePresets`. Each profile has `succeeded`, plus `errorOutput` (the end of Conan's
   output) when it failed.
 - **`cmakeUsage`**, in either: for each selected host profile, the `findPackages` names and link
   `targets` of its direct dependencies, from its last successful install.
@@ -102,6 +105,9 @@ A result has `state` (`succeeded` or `failed`), `error` when it failed, and `res
 
 To remove a dependency, delete it from both the conanfile and `CMakeLists.txt`, then install.
 
+In a workspace, the conanfile and `CMakeLists.txt` to edit are those of the package that uses the
+dependency. See [Conan workspaces](#conan-workspaces).
+
 ## Rules for the conanfile
 
 VsConan needs these. If any are missing, the hints say so. Keep them when you edit the conanfile:
@@ -112,6 +118,30 @@ VsConan needs these. If any are missing, the hints say so. Keep them when you ed
   (or `generate()`). Without CMakeToolchain there are no presets for Visual Studio.
 - **For MSVC, a `compiler.version` that matches an installed toolset** (194 for Visual Studio
   2022, 195 for Visual Studio 2026). Conan writes that toolset into the presets.
+
+## Conan workspaces
+
+When the status's `kind` is `workspace`, the folder is a Conan workspace: several packages, each
+with its own conanfile, listed in `conanws.yml` or computed by `conanws.py`. The root
+`CMakeLists.txt` builds them all as one CMake project. VsConan installs with
+`conan workspace super-install`, which needs Conan 2.35 or later.
+
+- **The packages** are in `workspacePackages`. A dependency belongs in the conanfile of the
+  package that uses it, and `find_package` and `target_link_libraries` go in that package's
+  `CMakeLists.txt`. The rest of "Adding or changing a dependency" applies unchanged.
+- **The root conanfile**, which `root_conanfile()` in `conanws.py` returns, generates the
+  toolchain and presets. It has no requirements of its own; don't add dependencies there. It needs
+  settings, the `CMakeToolchain` and `CMakeDeps` generators, and `cmake_layout(self)` in
+  `layout()`. Without it, there are no presets, and the hints say so.
+- **A package that uses another package of the workspace** requires it by its reference in
+  `conanws.yml` (`self.requires("liba/0.1")`) and uses it with `find_package`, as it would an
+  outside package. The root `CMakeLists.txt` must add the package used before the one that uses
+  it. Follow the way it already adds packages.
+- **Adding a package**: list it in `conanws.yml` (or as `conanws.py` computes the list), and add
+  it to the root `CMakeLists.txt`. Then install.
+- **`conanTooOld`**, or a hint that the workspace needs a newer Conan: nothing was installed. Ask
+  the user to upgrade Conan, for example with `pip install -U conan`. Don't install the workspace
+  with Conan in a shell instead.
 
 ## Profiles
 
@@ -146,7 +176,8 @@ Don't edit these by hand. VsConan rewrites them or relies on them:
 | A profile failed (`partiallyFailed`) | Read its `errorOutput`, fix the cause in the conanfile or profile, and install again. |
 | `Invalid setting` / `compiler.version` errors | The profile doesn't match an installed toolset or a valid setting. Fix the profile (ask the user if it's theirs), then install. |
 | `Could not run 'conan'` | Conan 2 isn't on the PATH Visual Studio started with. Tell the user. |
-| No `conan-*` configurations after a successful install | Check the hints: usually the conanfile is missing `cmake_layout` or `CMakeToolchain`. |
+| `conanTooOld` | The folder is a Conan workspace, and the Conan on PATH is older than 2.35. Ask the user to upgrade Conan, then install again. |
+| No `conan-*` configurations after a successful install | Check the hints: usually the conanfile is missing `cmake_layout` or `CMakeToolchain`. For a workspace, `conanws.py` may define no `root_conanfile()`. |
 
 ## Visual Studio nobody is watching
 

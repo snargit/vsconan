@@ -8,7 +8,8 @@ integration to configure and build.
 
 VsConan only acts on a folder opened with **File > Open > Folder** whose root contains both:
 
-- a `conanfile.py` or `conanfile.txt` (the only files `conan install` accepts), and
+- a `conanfile.py` or `conanfile.txt` (the only files `conan install` accepts), or a Conan
+  workspace's `conanws.py` or `conanws.yml` (see [Conan workspaces](#conan-workspaces)), and
 - a `CMakeLists.txt`.
 
 For any other folder, VsConan does nothing: it runs no Conan commands, writes no files, and
@@ -86,7 +87,8 @@ Some cases are best-effort:
 
 The install is out of date when any of these changes:
 
-- `conanfile.py` or `conanfile.txt`, `conan.lock`, or `conandata.yml` in the project folder;
+- `conanfile.py` or `conanfile.txt`, `conan.lock`, or `conandata.yml` in the project folder
+  (for a workspace, see [Conan workspaces](#conan-workspaces));
 - the Conan home in use, from `CONAN_HOME` or a `.conanrc`;
 - a selected profile, **as Conan resolves it**. The fingerprint uses `conan profile show` output,
   so editing a profile, or a profile it `include()`s, counts. Editing an unrelated profile, or
@@ -118,6 +120,36 @@ parent folder changes, the next check (on reopen, or the next watched change) pi
 - The `compiler.version` in each MSVC profile must match a toolset that's installed (e.g. 194 for
   VS 2022, 195 for VS 2026). Conan writes that toolset into the preset.
 
+### Conan workspaces
+
+A [Conan workspace](https://docs.conan.io/2/incubating.html#workspaces) groups several packages,
+each with its own conanfile, in one folder. VsConan manages a workspace whose root
+`CMakeLists.txt` builds all the packages as one CMake project, as `conan new workspace` lays it
+out. [`samples/workspace`](samples/workspace) is an example.
+
+- **Install.** For each selected profile, VsConan runs `conan workspace super-install` in the
+  folder, with the same `-pr:h`, `-pr:b`, `-c`, `--build=missing` and `--format=json` arguments
+  as `conan install`. The presets come from the workspace's root conanfile.
+- **Conan 2.35 or later.** It's the first release whose workspaces don't need
+  `CONAN_WORKSPACE_ENABLE`. With an older Conan, VsConan installs nothing and resumes CMake, and
+  the install's outcome is `conanTooOld`. Conan still calls workspaces experimental, and warns so
+  in the output.
+- **The root conanfile.** `conanws.py` must define `root_conanfile()`, returning a `ConanFile`
+  that has settings, the `CMakeToolchain` and `CMakeDeps` generators, and `cmake_layout(self)` in
+  `layout()`. Without it (for example, with only a `conanws.yml`), the super-install writes no
+  toolchain or presets, and VsConan warns about it.
+- **Which file defines the folder.** A workspace file takes precedence over a conanfile at the
+  root. A package folder opened on its own, with its own `CMakeLists.txt`, is managed as an
+  ordinary conanfile project.
+- **Keeping up to date.** The install is also out of date when `conanws.py` or `conanws.yml`
+  changes, or any package's `conanfile.py` or `conanfile.txt`, `conan.lock` or `conandata.yml`.
+  VsConan takes the packages from `conan workspace info`, so a list that `conanws.py` computes
+  counts too. While the folder is open, these files are watched as well, and the list of
+  packages is read again when `conanws.py` or `conanws.yml` changes.
+
+A workspace without a root `CMakeLists.txt`, where each package builds as its own CMake project,
+isn't managed.
+
 ## Automation
 
 VsConan's commands have fixed names and accept arguments. So anything that can drive Visual
@@ -144,7 +176,8 @@ Argument syntax:
   the **Tools > Conan** menu items, dialogs included.
 
 The commands are only enabled while the open folder is one VsConan manages. That means a
-folder opened with **File > Open > Folder** whose root has a conanfile and a `CMakeLists.txt`.
+folder opened with **File > Open > Folder** whose root has a `CMakeLists.txt` and a conanfile or
+Conan workspace file.
 Otherwise `ExecuteCommand` fails with "Command ... is not available". `ExecuteCommand` also
 can't run while a modal dialog is open, such as VsConan's first-run window. Right after a folder opens, VsConan may not
 have loaded yet, so `ExecuteCommand` can report the command as unavailable for a few seconds.
@@ -183,12 +216,15 @@ starts, and again when it finishes:
   overwrite. Poll that one if several callers may run commands at the same time. Files older
   than a day are deleted.
 - `result` depends on the command:
-  - `Conan.ShowStatus` and `Conan.SelectProfiles` give a **status**: `folder`, `conanfile`,
-    `usesCmakeLayout`, `hostProfiles`, `buildProfile`, `upToDate`, `installing` (an install is
-    running, so CMake is paused until it finishes), `cmakePaused`, `configurePresets`,
-    `availableProfiles` and `cmakeUsage`.
+  - `Conan.ShowStatus` and `Conan.SelectProfiles` give a **status**: `folder`, `kind`
+    (`conanfile` or `workspace`), `conanfile` (the file that defines the install: for a
+    workspace, `conanws.py` or else `conanws.yml`), `workspacePackages` (a workspace's package
+    folders, when Conan can list them), `usesCmakeLayout`, `hostProfiles`, `buildProfile`,
+    `upToDate`, `installing` (an install is running, so CMake is paused until it finishes),
+    `cmakePaused`, `configurePresets`, `availableProfiles` and `cmakeUsage`.
   - `Conan.InstallDependencies` gives an **install report**: `outcome` (`installed`, `upToDate`,
-    `partiallyFailed` or `userPresetsNotOwned`), `profiles` (the ones Conan ran for),
+    `partiallyFailed`, `userPresetsNotOwned`, or `conanTooOld` for a workspace and a Conan older
+    than 2.35), `profiles` (the ones Conan ran for),
     `configurePresets` and `cmakeUsage`. A failed profile also has `errorOutput`: the last
     lines of Conan's output, which is where Conan reports the error. The full log is in the
     **Conan** output pane.
