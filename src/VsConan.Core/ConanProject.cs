@@ -7,7 +7,7 @@ namespace VsConan.Core;
 public enum ConanProjectKind
 {
     /// <summary>A conanfile at the root, installed with <c>conan install</c>.</summary>
-    Package,
+    Conanfile,
 
     /// <summary>
     /// A Conan workspace (conanws.py or conanws.yml) whose root CMakeLists.txt builds all its packages
@@ -88,7 +88,7 @@ public sealed class ConanProject
         }
 
         var (kind, path) = definition.Value;
-        if (kind == ConanProjectKind.Package)
+        if (kind == ConanProjectKind.Conanfile)
         {
             return new ConanProject(directory!, kind, path, File.ReadAllText(path).Contains("cmake_layout"), hasRootConanfile: true);
         }
@@ -113,6 +113,6 @@ public sealed class ConanProject
         }
 
         var conanfile = ConanfileNames.Select(name => Path.Combine(directory, name)).FirstOrDefault(File.Exists);
-        return conanfile is null ? null : (ConanProjectKind.Package, conanfile);
+        return conanfile is null ? null : (ConanProjectKind.Conanfile, conanfile);
     }
 }

@@ -288,6 +288,42 @@ public class WorkspaceProjectTests
     }
 
     [Fact]
+    public async Task Status_OfAWorkspaceWithAnOlderConan_SaysToUpgradeRatherThanInstall()
+    {
+        using var ws = new TempDirectory();
+        var project = WorkspaceFixture.Create(ws);
+        new VsConanSettings { HostProfiles = { "default" } }.Save(ws.Path);
+        var conan = ws.Write(Path.Combine("fake", "conan.cmd"), "@echo Conan version 2.30.0\r\n");
+
+        var status = await ProjectStatus.CreateAsync(project, new ConanCli(conan, ws.Path), null, CancellationToken.None);
+
+        Assert.Equal("workspace", status.Kind);
+        Assert.Equal("conanws.py", status.Conanfile);
+        Assert.Null(status.WorkspacePackages);
+        Assert.False(status.UpToDate);
+        var hint = Assert.Single(status.Hints!);
+        Assert.Equal(CallerHints.WorkspaceNeedsNewerConan(new Version(2, 30, 0)), hint);
+        Assert.Contains("2.30.0", hint);
+    }
+
+    [Fact]
+    public async Task Status_OfAConanfileProjectListsNoWorkspacePackages()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("CMakeLists.txt");
+        dir.Write("conanfile.txt", "[layout]\ncmake_layout\n");
+
+        // No profiles selected: nothing to ask Conan.
+        var status = await ProjectStatus.CreateAsync(ConanProject.Find(dir.Path)!, new ConanCli("no-such-conan", dir.Path), null, CancellationToken.None);
+
+        Assert.Equal("conanfile", status.Kind);
+        Assert.Null(status.WorkspacePackages);
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(status);
+        Assert.Contains("\"kind\":\"conanfile\"", json);
+        Assert.DoesNotContain("workspacePackages", json);
+    }
+
+    [Fact]
     public void InstallReport_ConanTooOld_SaysToUpgrade()
     {
         using var dir = new TempDirectory();
@@ -352,6 +388,12 @@ public class WorkspaceIntegrationTests
             Assert.True(await DependencySync.IsUpToDateAsync(project, settings, cli, CancellationToken.None));
             Assert.Equal(SyncOutcome.UpToDate, (await sync.RunAsync(project, settings, force: false, _ => { }, CancellationToken.None)).Outcome);
 
+            var status = await ProjectStatus.CreateAsync(project, cli, null, CancellationToken.None);
+            Assert.Equal("workspace", status.Kind);
+            Assert.Equal(new[] { Path.Combine(ws.Path, "liba"), Path.Combine(ws.Path, "app") }, status.WorkspacePackages);
+            Assert.True(status.UpToDate);
+            Assert.Null(status.Hints);
+
             // A package's requirements changed: the super-install resolves them, so it's out of date.
             File.WriteAllText(Path.Combine(ws.Path, "app", "conanfile.py"), WorkspaceFixture.Package("app", "vsconan-wsdep/0.1"));
             Assert.False(await DependencySync.IsUpToDateAsync(project, settings, cli, CancellationToken.None));
@@ -377,5 +419,83 @@ public class WorkspaceIntegrationTests
         var profile = Assert.Single(result.Profiles);
         Assert.Contains("ERROR", profile.ErrorOutput);
         Assert.Contains("liba", profile.ErrorOutput);
+    }
+}
+
+public class WorkspaceWatcherTests
+{
+    [Fact]
+    public async Task WatchesEachPackagesInputs_AndFollowsTheWorkspaceFile()
+    {
+        using var ws = new TempDirectory();
+        WorkspaceFixture.Create(ws);
+        var liba = Path.Combine(ws.Path, "liba");
+        var app = Path.Combine(ws.Path, "app");
+        var libb = Path.Combine(ws.Path, "libb");
+        Directory.CreateDirectory(libb);
+
+        // The root itself is already watched, and a folder that doesn't exist can't be.
+        IReadOnlyList<string>? packages = new[] { liba, app, ws.Path, Path.Combine(ws.Path, "missing") };
+        var reasons = new List<string>();
+        using var watcher = new ConanInputWatcher(
+            ws.Path,
+            _ => Task.FromResult<string?>(null),
+            report => { lock (reasons) reasons.AddRange(report); },
+            _ => Task.FromResult<IReadOnlyList<string>?>(Volatile.Read(ref packages)))
+        {
+            DebounceInterval = TimeSpan.FromMilliseconds(200),
+        };
+        await watcher.StartAsync();
+        Assert.Equal(new[] { liba, app }, watcher.PackageFolders);
+
+        File.WriteAllText(Path.Combine(liba, "liba.cpp"), "int f() { return 1; }");   // not a Conan input
+        File.AppendAllText(Path.Combine(liba, "conanfile.py"), "\n# changed\n");
+        await Eventually(() => Reported(reasons, $"{Path.Combine("liba", "conanfile.py")} changed"));
+        lock (reasons) Assert.DoesNotContain(reasons, reason => reason.Contains("liba.cpp"));
+
+        // The workspace gains libb.
+        Volatile.Write(ref packages, new[] { liba, app, libb });
+        File.AppendAllText(Path.Combine(ws.Path, "conanws.yml"), "  - path: libb\n    ref: libb/0.1\n");
+        await Eventually(() => watcher.PackageFolders.Count == 3);
+        File.WriteAllText(Path.Combine(libb, "conanfile.txt"), "[requires]\n");
+        await Eventually(() => Reported(reasons, $"{Path.Combine("libb", "conanfile.txt")} changed"));
+        Assert.True(Reported(reasons, "conanws.yml changed"));
+
+        // Conan can't read the workspace mid-edit: what was watched stays watched.
+        lock (reasons) reasons.Clear();
+        Volatile.Write(ref packages, null);
+        File.AppendAllText(Path.Combine(ws.Path, "conanws.yml"), "packages: [\n");
+        await Eventually(() => Reported(reasons, "conanws.yml changed"));
+        File.AppendAllText(Path.Combine(app, "conandata.yml"), "sources: {}\n");
+        await Eventually(() => Reported(reasons, $"{Path.Combine("app", "conandata.yml")} changed"));
+        Assert.Equal(new[] { liba, app, libb }, watcher.PackageFolders);
+    }
+
+    [Fact]
+    public async Task WatchesNoPackagesOfAConanfileProject()
+    {
+        using var dir = new TempDirectory();
+        using var watcher = new ConanInputWatcher(dir.Path, _ => Task.FromResult<string?>(null), _ => { });
+
+        await watcher.StartAsync();
+
+        Assert.Empty(watcher.PackageFolders);
+    }
+
+    private static bool Reported(List<string> reasons, string reason)
+    {
+        lock (reasons)
+        {
+            return reasons.Contains(reason);
+        }
+    }
+
+    private static async Task Eventually(Func<bool> condition)
+    {
+        for (var waited = TimeSpan.Zero; !condition(); waited += TimeSpan.FromMilliseconds(50))
+        {
+            Assert.True(waited < TimeSpan.FromSeconds(10), "timed out");
+            await Task.Delay(50);
+        }
     }
 }

@@ -51,6 +51,9 @@ public sealed class DependencySync
     /// </summary>
     public static readonly Version MinimumWorkspaceConanVersion = new(2, 35, 0);
 
+    /// <summary>Whether this Conan version (null if unknown) can install a workspace.</summary>
+    public static bool SupportsWorkspaces(Version? conanVersion) => conanVersion is not null && conanVersion >= MinimumWorkspaceConanVersion;
+
     private readonly ConanCli _cli;
 
     public DependencySync(ConanCli cli)
@@ -150,7 +153,7 @@ public sealed class DependencySync
         if (project.IsWorkspace)
         {
             var version = await _cli.VersionAsync(cancellationToken).ConfigureAwait(false);
-            if (version is null || version < MinimumWorkspaceConanVersion)
+            if (!SupportsWorkspaces(version))
             {
                 onOutput($"This folder is a Conan workspace, which needs Conan {MinimumWorkspaceConanVersion} or later; "
                     + $"this is Conan {version?.ToString() ?? "of an unknown version"}. Upgrade it (e.g. pip install -U conan), "

@@ -109,8 +109,17 @@ public sealed class ProjectStatus
     [JsonProperty("folder")]
     public string Folder { get; set; } = string.Empty;
 
+    /// <summary>"conanfile" (installed with conan install) or "workspace" (conan workspace super-install).</summary>
+    [JsonProperty("kind")]
+    public string Kind { get; set; } = "conanfile";
+
+    /// <summary>The file that defines the install: the conanfile, or a workspace's conanws.py (else its conanws.yml).</summary>
     [JsonProperty("conanfile")]
     public string Conanfile { get; set; } = string.Empty;
+
+    /// <summary>For a workspace, its packages' folders as Conan lists them; omitted if Conan can't (or isn't new enough to) say.</summary>
+    [JsonProperty("workspacePackages", NullValueHandling = NullValueHandling.Ignore)]
+    public List<string>? WorkspacePackages { get; set; }
 
     [JsonProperty("usesCmakeLayout")]
     public bool UsesCmakeLayout { get; set; }
@@ -162,6 +171,7 @@ public sealed class ProjectStatus
         var status = new ProjectStatus
         {
             Folder = directory,
+            Kind = project.IsWorkspace ? "workspace" : "conanfile",
             Conanfile = Path.GetFileName(project.ConanfilePath),
             UsesCmakeLayout = project.UsesCmakeLayout,
             HostProfiles = settings.HostProfiles.ToList(),
@@ -172,15 +182,62 @@ public sealed class ProjectStatus
             ConfigurePresets = UserPresetsFile.CurrentConfigurePresetNames(directory).ToList(),
             AvailableProfiles = availableProfiles?.ToList(),
         };
+        // A workspace needs a recent Conan; an older one can't list its packages either.
+        Version? tooOld = null;
+        if (project.IsWorkspace)
+        {
+            var version = await WorkspaceConanVersionAsync(cli, cancellationToken).ConfigureAwait(false);
+            if (version is not null && !DependencySync.SupportsWorkspaces(version))
+            {
+                tooOld = version;
+            }
+            else if (version is not null)
+            {
+                status.WorkspacePackages = (await WorkspacePackagesAsync(cli, cancellationToken).ConfigureAwait(false))?.ToList();
+            }
+        }
+
         var state = VsConanState.Load(directory);
         status.CMakeUsage = state.CMakeUsageOf(settings.HostProfiles);
-        status.Hints = status.CreateHints(project, pausedByVsConan: state.CMakeGateClosed);
+        status.Hints = status.CreateHints(project, pausedByVsConan: state.CMakeGateClosed, conanTooOld: tooOld);
         return status;
     }
 
-    private List<string>? CreateHints(ConanProject project, bool pausedByVsConan)
+    /// <summary>Conan's version, a zero version if Conan's output isn't understood (too old, as for an install), or null if Conan can't run.</summary>
+    private static async Task<Version?> WorkspaceConanVersionAsync(ConanCli cli, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await cli.VersionAsync(cancellationToken).ConfigureAwait(false) ?? new Version(0, 0);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<IReadOnlyList<string>?> WorkspacePackagesAsync(ConanCli cli, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await cli.WorkspacePackageFoldersAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <param name="conanTooOld">The version of Conan, if the project is a workspace and it's too old to install it.</param>
+    private List<string>? CreateHints(ConanProject project, bool pausedByVsConan, Version? conanTooOld)
     {
         var hints = new List<string>();
+        if (conanTooOld is not null)
+        {
+            // Installing would do nothing until Conan is upgraded, so this replaces the out-of-date hint.
+            hints.Add(CallerHints.WorkspaceNeedsNewerConan(conanTooOld));
+        }
+
         if (HostProfiles.Count == 0)
         {
             hints.Add(CallerHints.NoProfiles(CMakePaused));
@@ -189,7 +246,7 @@ public sealed class ProjectStatus
         {
             hints.Add(CallerHints.Installing);
         }
-        else if (!UpToDate)
+        else if (!UpToDate && conanTooOld is null)
         {
             hints.Add(CallerHints.OutOfDate);
         }
@@ -345,6 +402,11 @@ internal static class CallerHints
         "The workspace's conanws.py doesn't appear to use cmake_layout. Call cmake_layout(self) in layout() of the "
         + "ConanFile its root_conanfile() returns: VsConan names each profile's build folder and presets through it, "
         + "and without it the presets of different profiles have the same names.";
+
+    public static string WorkspaceNeedsNewerConan(Version found) =>
+        $"This folder is a Conan workspace, which needs Conan {DependencySync.MinimumWorkspaceConanVersion} or later, "
+        + (found.Major == 0 ? "and the Conan on PATH didn't report a version it understands" : $"and the Conan on PATH is {found}")
+        + ", so Conan.InstallDependencies installs nothing. Ask the user to upgrade Conan (e.g. pip install -U conan).";
 
     public static string ConanTooOld =>
         $"Nothing was installed: this folder is a Conan workspace, which needs Conan {DependencySync.MinimumWorkspaceConanVersion} "

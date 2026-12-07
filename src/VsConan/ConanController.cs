@@ -476,8 +476,21 @@ internal sealed class ConanController
             },
             reasons => _package.JoinableTaskFactory
                 .RunAsync(() => OnInputsChangedAsync(project, reasons))
-                .FileAndForget("VsConan/InputsChanged"));
+                .FileAndForget("VsConan/InputsChanged"),
+            project.IsWorkspace ? WorkspacePackageFoldersAsync : null);
         _ = _watcher.StartAsync();
+
+        async Task<IReadOnlyList<string>?> WorkspacePackageFoldersAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await cli.WorkspacePackageFoldersAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+            {
+                return null; // Conan missing, too old or can't read the workspace: watch what was found before.
+            }
+        }
     }
 
     /// <summary>The result of a sync that found nothing to do; resumes CMake as DependencySync would.</summary>
@@ -489,7 +502,8 @@ internal sealed class ConanController
 
     /// <summary>
     /// Called (debounced, from <see cref="ConanInputWatcher"/>) when the conanfile, conan.lock,
-    /// conandata.yml, .conanrc or the Conan profiles change. If the install is now out of date, offers
+    /// conandata.yml, .conanrc, a workspace's conanws.py, conanws.yml or package inputs, or the
+    /// Conan profiles change. If the install is now out of date, offers
     /// to reinstall in an info bar, or reinstalls straight away if the project has autoInstallOnChange.
     /// </summary>
     private async Task OnInputsChangedAsync(ConanProject project, IReadOnlyList<string> reasons)
