@@ -52,6 +52,30 @@ public sealed class CMakeGate
         WriteEnableCMake(false);
     }
 
+    /// <summary>
+    /// Called as <paramref name="folder"/> opens, before VS's CMake support reads the setting: pauses
+    /// CMake if the folder is one VsConan is about to install for or ask about, so VS neither configures
+    /// without Conan's toolchain nor, for a folder with no root CMakeLists.txt, asks whether to enable
+    /// CMake. VsConan resumes it once it has installed, or once the user declines to choose profiles.
+    /// A folder whose first-run profile window was declined is left alone, as is any other folder.
+    /// </summary>
+    public static void PauseAsFolderOpens(string folder)
+    {
+        var project = ConanProject.Find(folder);
+        if (project is null)
+        {
+            return;
+        }
+
+        var directory = project.RootDirectory;
+        if (VsConanSettings.Load(directory).HostProfiles.Count == 0 && VsConanState.Load(directory).FirstRunPromptShown)
+        {
+            return;
+        }
+
+        new CMakeGate(directory).Close();
+    }
+
     /// <summary>Turns the CMake integration back on, if <see cref="Close"/> turned it off.</summary>
     public void Open()
     {

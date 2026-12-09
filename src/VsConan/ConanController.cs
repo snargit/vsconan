@@ -62,8 +62,8 @@ internal sealed class ConanController
     private static ConanCli Cli(ConanProject project) => new(ConanExecutable, project.RootDirectory);
 
     /// <summary>
-    /// Folders VsConan manages are left with CMake paused when they close (see
-    /// <see cref="OnBeforeFolderClosed"/>), so this runs before VS configures anything.
+    /// Folders VsConan manages are paused as they open (<see cref="CMakePauseOnOpen"/>), and left paused
+    /// when they close (<see cref="OnBeforeFolderClosed"/>), so this runs before VS configures anything.
     /// Any other folder is left alone.
     /// </summary>
     public async Task OnFolderOpenedAsync(string folder, CancellationToken cancellationToken)
@@ -156,8 +156,8 @@ internal sealed class ConanController
     }
 
     /// <summary>
-    /// Pauses CMake so that the next time this folder opens, Conan runs before VS configures.
-    /// There is no "before folder open" event, so this is the only point we're guaranteed to run first.
+    /// Pauses CMake so that the next time this folder opens, Conan runs before VS configures, even if
+    /// <see cref="CMakePauseOnOpen"/> doesn't run then.
     /// </summary>
     public void OnBeforeFolderClosed(string folder)
     {

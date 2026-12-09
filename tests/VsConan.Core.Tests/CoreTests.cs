@@ -143,6 +143,87 @@ public class CMakeGateTests
 
         Assert.False(File.Exists(CMakeGate.GetPath(dir.Path)));
     }
+
+    [Fact]
+    public void PauseAsFolderOpens_PausesAConanFolderOpenedForTheFirstTime()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("CMakeLists.txt");
+        dir.Write("conanfile.txt", "[requires]\nzlib/1.3\n");
+
+        CMakeGate.PauseAsFolderOpens(dir.Path);
+
+        Assert.False(new CMakeGate(dir.Path).IsCMakeEnabled);
+        Assert.True(VsConanState.Load(dir.Path).CMakeGateClosed);
+    }
+
+    [Fact]
+    public void PauseAsFolderOpens_PausesAWorkspaceWithNoRootCMakeLists()
+    {
+        // The folder VS would otherwise ask about ("enable CMake?"), which it only does while enableCMake is unset.
+        using var dir = new TempDirectory();
+        WorkspacePackagesFixture.Create(dir);
+
+        CMakeGate.PauseAsFolderOpens(dir.Path);
+
+        Assert.False(new CMakeGate(dir.Path).IsCMakeEnabled); // false only when enableCMake is set to false
+        Assert.True(VsConanState.Load(dir.Path).CMakeGateClosed);
+    }
+
+    [Fact]
+    public void PauseAsFolderOpens_PausesAConanFolderWithProfilesWhoseCMakeIsOn()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("CMakeLists.txt");
+        dir.Write("conanfile.txt", "[requires]\nzlib/1.3\n");
+        new VsConanSettings { HostProfiles = { "default" } }.Save(dir.Path);
+        new VsConanState { FirstRunPromptShown = true }.Save(dir.Path);
+        dir.Write(".vs/CMakeWorkspaceSettings.json", "{ \"enableCMake\": true }");
+
+        CMakeGate.PauseAsFolderOpens(dir.Path);
+
+        Assert.False(new CMakeGate(dir.Path).IsCMakeEnabled);
+        Assert.True(VsConanState.Load(dir.Path).CMakeGateClosed);
+    }
+
+    [Fact]
+    public void PauseAsFolderOpens_LeavesCMakeOffThatTheUserTurnedOff()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("CMakeLists.txt");
+        dir.Write("conanfile.txt", "[requires]\nzlib/1.3\n");
+        dir.Write(".vs/CMakeWorkspaceSettings.json", "{ \"enableCMake\": false }");
+
+        CMakeGate.PauseAsFolderOpens(dir.Path);
+        new CMakeGate(dir.Path).Open();
+
+        Assert.False(new CMakeGate(dir.Path).IsCMakeEnabled);
+    }
+
+    [Fact]
+    public void PauseAsFolderOpens_LeavesAFolderWhoseProfileWindowWasDeclined()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("CMakeLists.txt");
+        dir.Write("conanfile.txt", "[requires]\nzlib/1.3\n");
+        new VsConanState { FirstRunPromptShown = true }.Save(dir.Path);
+
+        CMakeGate.PauseAsFolderOpens(dir.Path);
+
+        Assert.False(File.Exists(CMakeGate.GetPath(dir.Path)));
+        Assert.False(VsConanState.Load(dir.Path).CMakeGateClosed);
+    }
+
+    [Fact]
+    public void PauseAsFolderOpens_LeavesOtherFolders()
+    {
+        using var dir = new TempDirectory();
+        dir.Write("lib/CMakeLists.txt");
+
+        CMakeGate.PauseAsFolderOpens(dir.Path);
+
+        Assert.False(Directory.Exists(Path.Combine(dir.Path, ".vs")));
+    }
 }
 
 public class UserPresetsFileTests

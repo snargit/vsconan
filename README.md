@@ -73,16 +73,18 @@ for each file Conan touches. VsConan prevents this in three ways:
   off (`user_presets=`). VsConan writes the file itself, as a single file replacement, and only
   when the contents change. A hand-written `CMakeUserPresets.json` (one without a `vendor.conan`
   key) is never overwritten.
-- **Folders start paused.** There's no "before folder open" event, so the CMake integration could
-  start before VsConan loads. Instead, VsConan pauses CMake when a managed folder *closes*. On the
-  next open it compares a fingerprint of the Conan inputs (see below) with the last successful
-  install. It runs Conan only if they differ, then resumes CMake.
+- **Folders start paused.** VsConan pauses CMake as a managed folder opens, before Visual
+  Studio's CMake integration reads `"enableCMake"`. VsConan's package loads too late for that, so
+  VsConan also includes a workspace settings provider, which Visual Studio creates while it opens
+  a folder. That provider makes the pause and contributes no settings. VsConan also pauses CMake
+  when a managed folder closes. Once loaded, VsConan compares a fingerprint of the Conan inputs
+  (see below) with the last successful install. It runs Conan only if they differ, then resumes
+  CMake. This covers the first open of a fresh clone too, where it also stops Visual Studio
+  asking whether to enable CMake for a workspace with no root `CMakeLists.txt` (Visual Studio
+  asks only while `"enableCMake"` is unset).
 
 Some cases are best-effort:
 
-- **First open of a fresh clone.** VsConan hasn't paused this folder yet, so the CMake
-  integration may start before VsConan loads. VsConan pauses it as soon as it loads, and keeps it
-  paused while the first-run window is open.
 - **Folder closed during an install, or VS exits.** The install is cancelled and CMake stays
   paused, so the next open finishes the install first.
 - **Folder opened without VsConan.** If you uninstall or disable the extension, a managed folder
@@ -345,12 +347,6 @@ bars:
   window, until `Conan.SelectProfiles` and `Conan.InstallDependencies` run. To skip that,
   copy the folder's `.vs/VsConan/settings.json` from an attended checkout: the folder then
   installs when it opens.
-- A fresh copy (a worktree, or a copy made for an agent) has no build folders yet, and Visual
-  Studio's CMake would configure it before VsConan loads, without the Conan toolchain. Start it
-  paused, the way VsConan leaves folders it closes: before opening it, write
-  `.vs/CMakeWorkspaceSettings.json` with `{ "enableCMake": false }` and
-  `.vs/VsConan/state.json` with `{ "cmakeGateClosed": true }`. VsConan installs, then turns
-  CMake back on, and Visual Studio configures from the Conan presets.
 - When the Conan inputs change, the dependencies are reinstalled straight away, as with
   **Always install automatically**.
 - The **Switch to CMake Targets View** offer isn't made.

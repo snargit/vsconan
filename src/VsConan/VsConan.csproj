@@ -41,12 +41,16 @@
   <ItemGroup>
     <!-- 17.0 reference assemblies so the extension loads in every VS 2022 and VS 2026 release. -->
     <PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.0.32112.339" ExcludeAssets="runtime" />
+    <!-- Open Folder's workspace API, for CMakePauseOnOpen. VS binds any version up to its own, so the
+         oldest package (whose dependencies the SDK's already cover) works in every release. -->
+    <PackageReference Include="Microsoft.VisualStudio.Workspace" Version="16.3.43" ExcludeAssets="runtime" />
     <!-- The VSIX deploy tasks load the building VS's own assemblies, so VS 2022 needs the 17.x tools. -->
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2142" PrivateAssets="all" Condition="'$(VisualStudioVersion)' == '17.0'" />
     <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="18.5.40034" PrivateAssets="all" Condition="'$(VisualStudioVersion)' != '17.0'" />
   </ItemGroup>
 
   <ItemGroup>
+    <Reference Include="System.ComponentModel.Composition" />
     <Reference Include="System.Design" />
   </ItemGroup>
 

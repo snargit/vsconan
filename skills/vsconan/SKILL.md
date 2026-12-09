@@ -220,8 +220,7 @@ If you start your own Visual Studio for a copy of the project, such as a git wor
   soon as the Conan inputs change, and keeps CMake paused until profiles are selected.
 - Before opening the copy, copy `.vs/VsConan/settings.json` from the user's checkout, so the copy
   gets the same profiles.
-- Also before opening it, start it paused: write `.vs/CMakeWorkspaceSettings.json` as
-  `{ "enableCMake": false }` and `.vs/VsConan/state.json` as `{ "cmakeGateClosed": true }`.
-  Otherwise Visual Studio configures the copy without the Conan toolchain before VsConan loads.
+- Open it as it is otherwise: VsConan pauses CMake as the folder opens, so Visual Studio doesn't
+  configure the copy without the Conan toolchain first.
 
 For the full contract, see VsConan's README: https://github.com/snargit/vsconan#automation
