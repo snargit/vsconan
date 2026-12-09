@@ -182,10 +182,12 @@ while ($true) {
     }
     catch {
         if ((Get-Date) -gt $deadline) {
-            $managed = (Test-Path (Join-Path $target 'CMakeLists.txt')) -and
-                (@('conanfile.py', 'conanfile.txt', 'conanws.py', 'conanws.yml') | Where-Object { Test-Path (Join-Path $target $_) })
+            # A workspace file is enough: without a root CMakeLists.txt, each package is its own CMake project.
+            $has = { param($names) @($names | Where-Object { Test-Path (Join-Path $target $_) }).Count -gt 0 }
+            $managed = (& $has @('conanws.py', 'conanws.yml')) -or
+                ((Test-Path (Join-Path $target 'CMakeLists.txt')) -and (& $has @('conanfile.py', 'conanfile.txt')))
             if (-not $managed) {
-                Fail "VsConan doesn't manage ${target}: its root needs a CMakeLists.txt and a conanfile.py, conanfile.txt, conanws.py or conanws.yml."
+                Fail "VsConan doesn't manage ${target}: its root needs a conanws.py or conanws.yml, or a CMakeLists.txt and a conanfile.py or conanfile.txt."
             }
             Fail "$name couldn't run (VsConan is still loading, or a dialog is open in Visual Studio): $($_.Exception.Message)"
         }

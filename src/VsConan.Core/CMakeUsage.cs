@@ -38,6 +38,9 @@ internal sealed class CMakeUsageCollector
 
     private static readonly Regex Escapes = new(@"\x1B\[[0-9;]*[A-Za-z]", RegexOptions.Compiled);
 
+    /// <summary>The line without the ANSI colour codes Conan may add.</summary>
+    internal static string StripEscapes(string line) => Escapes.Replace(line, string.Empty);
+
     private readonly List<string> _packages = new();
     private readonly List<string> _targets = new();
     private bool _inSummary;
@@ -47,7 +50,7 @@ internal sealed class CMakeUsageCollector
     {
         lock (_packages)
         {
-            line = Escapes.Replace(line, string.Empty);
+            line = StripEscapes(line);
             if (line.Contains(Header))
             {
                 _inSummary = true;

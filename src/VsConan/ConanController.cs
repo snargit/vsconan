@@ -41,7 +41,7 @@ internal sealed class ConanController
     }
 
     /// <summary>
-    /// True when the open folder is one VsConan manages (conanfile or Conan workspace, and CMakeLists.txt). Checked live,
+    /// True when the open folder is one VsConan manages (a conanfile and CMakeLists.txt, or a Conan workspace). Checked live,
     /// so the commands appear as soon as the files are added.
     /// </summary>
     public bool IsActive => ConanProject.IsConanCMakeProject(_openFolder);
@@ -641,7 +641,7 @@ internal sealed class ConanController
             _output.WriteLine(string.IsNullOrEmpty(directory)
                 ? "No folder is open. Open the folder containing your conanfile (File > Open > Folder)."
                 : $"'{directory}' isn't a Conan CMake project: it needs a conanfile.py or conanfile.txt "
-                    + "(or a Conan workspace's conanws.py or conanws.yml) and a CMakeLists.txt at its root.");
+                    + "and a CMakeLists.txt at its root, or a Conan workspace's conanws.py or conanws.yml.");
             await _output.ActivateAsync();
         }
 

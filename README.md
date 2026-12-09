@@ -6,11 +6,12 @@ integration to configure and build.
 
 ## Which folders VsConan manages
 
-VsConan only acts on a folder opened with **File > Open > Folder** whose root contains both:
+VsConan only acts on a folder opened with **File > Open > Folder** whose root contains either:
 
-- a `conanfile.py` or `conanfile.txt` (the only files `conan install` accepts), or a Conan
-  workspace's `conanws.py` or `conanws.yml` (see [Conan workspaces](#conan-workspaces)), and
-- a `CMakeLists.txt`.
+- a `conanfile.py` or `conanfile.txt` (the only files `conan install` accepts) and a
+  `CMakeLists.txt`, or
+- a Conan workspace's `conanws.py` or `conanws.yml`, with or without a root `CMakeLists.txt`
+  (see [Conan workspaces](#conan-workspaces)).
 
 For any other folder, VsConan does nothing: it runs no Conan commands, writes no files, and
 hides the **Tools > Conan** menu. Other setups include `.sln` solutions, plain CMake projects,
@@ -66,7 +67,8 @@ for each file Conan touches. VsConan prevents this in three ways:
 - **CMake is paused during installs.** Before running Conan, VsConan sets `"enableCMake": false`
   in `.vs/CMakeWorkspaceSettings.json` (Visual Studio watches this file). It sets it back to
   `true` once everything is written, so Visual Studio configures once against the final state.
-  If you disabled CMake yourself, VsConan leaves it disabled. Other settings in the file are kept.
+  If you disabled CMake yourself, VsConan leaves it disabled. Other settings in the file are kept
+  (for a workspace without a root `CMakeLists.txt`, VsConan also sets `"sourceDirectory"` there).
 - **`CMakeUserPresets.json` is written once.** Conan's per-install update of the file is turned
   off (`user_presets=`). VsConan writes the file itself, as a single file replacement, and only
   when the contents change. A hand-written `CMakeUserPresets.json` (one without a `vendor.conan`
@@ -127,9 +129,13 @@ parent folder changes, the next check (on reopen, or the next watched change) pi
 ### Conan workspaces
 
 A [Conan workspace](https://docs.conan.io/2/incubating.html#workspaces) groups several packages,
-each with its own conanfile, in one folder. VsConan manages a workspace whose root
-`CMakeLists.txt` builds all the packages as one CMake project, as `conan new workspace` lays it
-out. [`samples/workspace`](samples/workspace) is an example.
+each with its own conanfile, in one folder. VsConan manages it in one of two ways:
+
+- **With a root `CMakeLists.txt`**, which builds all the packages as one CMake project, as
+  `conan new workspace` lays it out. [`samples/workspace`](samples/workspace) is an example.
+  This section describes it.
+- **Without one**, each package is its own CMake project. See
+  [A workspace without a root CMakeLists.txt](#a-workspace-without-a-root-cmakeliststxt).
 
 - **Install.** For each selected profile, VsConan runs `conan workspace super-install` in the
   folder, with the same `-pr:h`, `-pr:b`, `-c`, `--build=missing` and `--format=json` arguments
@@ -151,8 +157,41 @@ out. [`samples/workspace`](samples/workspace) is an example.
   counts too. While the folder is open, these files are watched as well, and the list of
   packages is read again when `conanws.py` or `conanws.yml` changes.
 
-A workspace without a root `CMakeLists.txt`, where each package builds as its own CMake project,
-isn't managed.
+#### A workspace without a root CMakeLists.txt
+
+Without a root `CMakeLists.txt`, each package is its own CMake project, with its own build
+folders and presets. [`samples/workspace-packages`](samples/workspace-packages) is an example.
+The Conan version needed, the package list and keeping up to date work as above. Adding or
+removing the root `CMakeLists.txt` switches between the two ways, and the install is then out of
+date.
+
+- **Install.** For each selected profile, VsConan runs `conan workspace install`, with the same
+  `-pr:h`, `-pr:b`, `-c` and `--build=missing` arguments as `conan install`. It installs each
+  package in dependency order, the workspace's own packages as editables. There is no
+  `--format=json`, so VsConan reads each package's generators folder from Conan's output.
+- **Each package's conanfile** needs settings, the `CMakeToolchain` and `CMakeDeps` generators,
+  and `cmake_layout(self)` in `layout()`. There is no root conanfile, so `conanws.py` needs no
+  `root_conanfile()`.
+- **Presets.** VsConan writes a `CMakeUserPresets.json` in each package folder, listing that
+  package's presets for every selected profile, with the toolchain file anchored to
+  `${sourceDir}`. The configurations have the same `conan-<profile>-<build type>` names in every
+  package. If any package has a hand-written `CMakeUserPresets.json`, VsConan installs nothing
+  and the outcome is `userPresetsNotOwned`.
+- **The projects Visual Studio loads.** VsConan sets `"sourceDirectory"` in
+  `.vs/CMakeWorkspaceSettings.json` to the packages that have a `CMakeLists.txt`, dependencies
+  first, and Visual Studio loads each as a CMake project. VsConan only replaces a list it wrote:
+  if you set `"sourceDirectory"` yourself, it leaves yours and warns. It removes its own when the
+  workspace gets a root `CMakeLists.txt`.
+- **Building.** Build a package's workspace dependencies before the package: as editables, the
+  package's `find_package` finds their headers in their folders and their libraries in their
+  build folders. **Build > Build All** builds only the package that holds the startup item, so
+  build the others from their `CMakeLists.txt`'s context menu, in the order `"sourceDirectory"`
+  lists them. Until a dependency's library is built, configuring a package that uses it fails
+  (`Library '...' not found in package`): build the dependency, then reconfigure the package (for
+  example, by reopening the folder).
+- **Results.** The status's `kind` is `workspacePerPackage`, and `configurePresets` lists the
+  configurations of all the packages, each name once. There's no `cmakeUsage`: each package has
+  its own.
 
 ## Automation
 
@@ -180,7 +219,7 @@ Argument syntax:
   the **Tools > Conan** menu items, dialogs included.
 
 The commands are only enabled while the open folder is one VsConan manages. That means a
-folder opened with **File > Open > Folder** whose root has a `CMakeLists.txt` and a conanfile or
+folder opened with **File > Open > Folder** whose root has a conanfile and a `CMakeLists.txt`, or a
 Conan workspace file.
 Otherwise `ExecuteCommand` fails with "Command ... is not available". `ExecuteCommand` also
 can't run while a modal dialog is open, such as VsConan's first-run window. Right after a folder opens, VsConan may not
@@ -221,7 +260,8 @@ starts, and again when it finishes:
   than a day are deleted.
 - `result` depends on the command:
   - `Conan.ShowStatus` and `Conan.SelectProfiles` give a **status**: `folder`, `kind`
-    (`conanfile` or `workspace`), `conanfile` (the file that defines the install: for a
+    (`conanfile`, `workspace`, or `workspacePerPackage` for a workspace without a root
+    `CMakeLists.txt`), `conanfile` (the file that defines the install: for a
     workspace, `conanws.py` or else `conanws.yml`), `workspacePackages` (a workspace's package
     folders, when Conan can list them), `usesCmakeLayout`, `hostProfiles`, `buildProfile`,
     `upToDate`, `installing` (an install is running, so CMake is paused until it finishes),

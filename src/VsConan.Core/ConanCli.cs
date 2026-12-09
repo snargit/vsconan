@@ -102,19 +102,30 @@ public sealed class ConanCli
     /// <summary>
     /// Runs the install. Conan's log goes to <paramref name="onOutput"/>; the JSON graph is parsed.
     /// A failed install's result carries the end of the log, where Conan reports the error; a
-    /// successful one the find_package() names and targets CMakeDeps listed.
+    /// successful one the find_package() names and targets CMakeDeps listed. For a workspace whose
+    /// packages build separately, the presets come from the log, and there is no CMake usage
+    /// because each package has its own.
     /// </summary>
     public async Task<ProfileInstallResult> InstallAsync(
         ConanInstallRequest request, Action<string> onOutput, CancellationToken cancellationToken)
     {
         var tail = new OutputTail();
         var usage = new CMakeUsageCollector();
+        var generatorsFolders = new List<string>();
         var result = await ProcessRunner.RunAsync(
             Executable, request.BuildArguments(), request.ProjectDirectory,
             line =>
             {
                 tail.Add(line);
                 usage.Add(line);
+                if (ParseGeneratorsFolderLine(line) is { } folder)
+                {
+                    lock (generatorsFolders)
+                    {
+                        generatorsFolders.Add(folder);
+                    }
+                }
+
                 onOutput(line);
             },
             cancellationToken,
@@ -124,6 +135,15 @@ public sealed class ConanCli
         if (result.ExitCode != 0)
         {
             return new ProfileInstallResult(request.HostProfile, result.ExitCode, null, tail.ToString());
+        }
+
+        if (request.Kind == ConanProjectKind.WorkspacePackages)
+        {
+            var presetsFiles = generatorsFolders
+                .Select(folder => Path.Combine(folder, "CMakePresets.json"))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return new ProfileInstallResult(request.HostProfile, result.ExitCode, null, presetsFiles: presetsFiles);
         }
 
         string? presetsFile = null;
@@ -177,6 +197,26 @@ public sealed class ConanCli
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Reads "Generators folder: &lt;path&gt;", which Conan logs as each install generates. In the log of
+    /// <c>conan workspace install</c> there is one for each package, in the order they install. Conan
+    /// 2.35 logs it unscoped; a "conanfile.py (pkg/1.0): " scope before it is accepted too.
+    /// </summary>
+    internal static string? ParseGeneratorsFolderLine(string line)
+    {
+        const string prefix = "Generators folder:";
+        var text = CMakeUsageCollector.StripEscapes(line).Trim();
+        var scoped = text.IndexOf(": " + prefix, StringComparison.Ordinal);
+        var start = text.StartsWith(prefix, StringComparison.Ordinal) ? 0 : scoped >= 0 ? scoped + 2 : -1;
+        if (start < 0)
+        {
+            return null;
+        }
+
+        var folder = text.Substring(start + prefix.Length).Trim();
+        return folder.Length > 0 ? folder : null;
     }
 
     /// <summary>Reads the consumer's (node "0") generators folder from <c>conan install --format=json</c>.</summary>

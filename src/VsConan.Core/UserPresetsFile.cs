@@ -85,16 +85,17 @@ public static class UserPresetsFile
             // The "conan" vendor key keeps Conan treating the file as generated, so a manual
             // 'conan install' may still update it.
             ["vendor"] = new JObject { ["conan"] = new JObject() },
-            ["include"] = new JArray(presetsFiles.Select(f => ToIncludePath(projectDirectory, f))),
+            ["include"] = new JArray(presetsFiles.Select(f => RelativePath(projectDirectory, f))),
         };
 
         return AtomicFile.WriteAllTextIfChanged(GetPath(projectDirectory), document.ToString(Formatting.Indented));
     }
 
-    private static string ToIncludePath(string projectDirectory, string file)
+    /// <summary>The path relative to <paramref name="projectDirectory"/> with forward slashes, or the full path if it's outside.</summary>
+    internal static string RelativePath(string projectDirectory, string file)
     {
         var root = Path.GetFullPath(projectDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var full = Path.GetFullPath(file);
+        var full = Path.GetFullPath(file).TrimEnd(Path.DirectorySeparatorChar);
         var path = full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? full.Substring(root.Length) : full;
         return path.Replace('\\', '/');
     }

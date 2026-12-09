@@ -109,7 +109,11 @@ public sealed class ProjectStatus
     [JsonProperty("folder")]
     public string Folder { get; set; } = string.Empty;
 
-    /// <summary>"conanfile" (installed with conan install) or "workspace" (conan workspace super-install).</summary>
+    /// <summary>
+    /// "conanfile" (installed with conan install), "workspace" (one CMake project, installed with conan
+    /// workspace super-install) or "workspacePerPackage" (no root CMakeLists.txt: each package is its
+    /// own CMake project with its own presets, installed with conan workspace install).
+    /// </summary>
     [JsonProperty("kind")]
     public string Kind { get; set; } = "conanfile";
 
@@ -171,7 +175,12 @@ public sealed class ProjectStatus
         var status = new ProjectStatus
         {
             Folder = directory,
-            Kind = project.IsWorkspace ? "workspace" : "conanfile",
+            Kind = project.Kind switch
+            {
+                ConanProjectKind.Workspace => "workspace",
+                ConanProjectKind.WorkspacePackages => "workspacePerPackage",
+                _ => "conanfile",
+            },
             Conanfile = Path.GetFileName(project.ConanfilePath),
             UsesCmakeLayout = project.UsesCmakeLayout,
             HostProfiles = settings.HostProfiles.ToList(),
@@ -179,7 +188,7 @@ public sealed class ProjectStatus
             UpToDate = upToDate,
             Installing = installing,
             CMakePaused = !new CMakeGate(directory).IsCMakeEnabled,
-            ConfigurePresets = UserPresetsFile.CurrentConfigurePresetNames(directory).ToList(),
+            ConfigurePresets = DependencySync.CurrentConfigurePresetNames(project).ToList(),
             AvailableProfiles = availableProfiles?.ToList(),
         };
         // A workspace needs a recent Conan; an older one can't list its packages either.
@@ -306,7 +315,7 @@ public sealed class InstallReport
                 ErrorOutput = p.Succeeded ? null : p.ErrorOutput,
             })
             .ToList(),
-        ConfigurePresets = UserPresetsFile.CurrentConfigurePresetNames(project.RootDirectory).ToList(),
+        ConfigurePresets = DependencySync.CurrentConfigurePresetNames(project).ToList(),
         CMakeUsage = VsConanState.Load(project.RootDirectory)
             .CMakeUsageOf(VsConanSettings.Load(project.RootDirectory).HostProfiles),
         Hints = CreateHints(project, result),
@@ -332,13 +341,15 @@ public sealed class InstallReport
         }
 
         var withoutPresets = result.Profiles
-            .Where(p => p.Succeeded && (p.PresetsFile is null || !File.Exists(p.PresetsFile)))
+            .Where(p => p.Succeeded && !p.PresetsFiles.Any(File.Exists))
             .Select(p => p.Profile)
             .ToList();
         // A workspace without a root conanfile has its own hint, which says why there are no presets.
         if (withoutPresets.Count > 0 && project.HasRootConanfile)
         {
-            hints.Add(CallerHints.NoPresets(withoutPresets));
+            hints.Add(project.BuildsPackagesSeparately
+                ? CallerHints.NoPackagePresets(withoutPresets)
+                : CallerHints.NoPresets(withoutPresets));
         }
 
         // Only worth saying when Conan ran: an up-to-date install got its presets some other way.
@@ -436,6 +447,10 @@ internal static class CallerHints
         $"Conan wrote no CMakePresets.json for {Name(profiles)}, so Visual Studio has no configuration for it. "
         + "The conanfile needs the CMakeToolchain generator, and CMakeDeps for find_package: "
         + "under [generators] in a conanfile.txt, or in generators of a conanfile.py.";
+
+    public static string NoPackagePresets(IReadOnlyList<string> profiles) =>
+        $"Conan wrote no CMakePresets.json in any of the workspace's packages for {Name(profiles)}, so Visual Studio has no configuration for it. "
+        + "Each package's conanfile needs the CMakeToolchain generator, CMakeDeps for find_package, and cmake_layout(self) in layout().";
 
     private static string Name(IReadOnlyList<string> profiles) =>
         (profiles.Count == 1 ? "profile " : "profiles ") + string.Join(", ", profiles.Select(p => $"'{p}'"));

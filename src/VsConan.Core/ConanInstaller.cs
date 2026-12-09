@@ -8,11 +8,13 @@ namespace VsConan.Core;
 public sealed class ProfileInstallResult
 {
     public ProfileInstallResult(
-        string profile, int exitCode, string? presetsFile, string? errorOutput = null, CMakeUsage? cmakeUsage = null)
+        string profile, int exitCode, string? presetsFile, string? errorOutput = null, CMakeUsage? cmakeUsage = null,
+        IReadOnlyList<string>? presetsFiles = null)
     {
         Profile = profile;
         ExitCode = exitCode;
         PresetsFile = presetsFile;
+        PresetsFiles = presetsFiles ?? (presetsFile is null ? Array.Empty<string>() : new[] { presetsFile });
         ErrorOutput = errorOutput;
         CMakeUsage = cmakeUsage;
     }
@@ -24,6 +26,12 @@ public sealed class ProfileInstallResult
     /// <summary>The CMakePresets.json Conan generated for this profile, if the install succeeded.</summary>
     public string? PresetsFile { get; }
 
+    /// <summary>
+    /// Every CMakePresets.json Conan generated for this profile: <see cref="PresetsFile"/>, or for a
+    /// workspace whose packages build separately, one per package in the order they were installed.
+    /// </summary>
+    public IReadOnlyList<string> PresetsFiles { get; }
+
     /// <summary>The end of Conan's output, where it reports the error, if the install failed.</summary>
     public string? ErrorOutput { get; }
 
@@ -34,8 +42,10 @@ public sealed class ProfileInstallResult
 }
 
 /// <summary>
-/// Runs <c>conan install</c> (for a workspace, <c>conan workspace super-install</c>) for each selected host profile. Each install writes the profile's
-/// own CMakePresets.json; <see cref="DependencySync"/> then lists them in CMakeUserPresets.json.
+/// Runs <c>conan install</c> (for a workspace, <c>conan workspace super-install</c> or
+/// <c>conan workspace install</c>) for each selected host profile. Each install writes the profile's
+/// own CMakePresets.json (one per package if they build separately); <see cref="DependencySync"/>
+/// then lists them in CMakeUserPresets.json.
 /// </summary>
 public sealed class ConanInstaller
 {
@@ -58,12 +68,17 @@ public sealed class ConanInstaller
         foreach (var profile in settings.HostProfiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var command = project.IsWorkspace ? "conan workspace super-install" : "conan install";
+            var command = project.Kind switch
+            {
+                ConanProjectKind.Workspace => "conan workspace super-install",
+                ConanProjectKind.WorkspacePackages => "conan workspace install",
+                _ => "conan install",
+            };
             onOutput($"========== {command}: profile '{profile}' ==========");
 
             var request = new ConanInstallRequest(project.RootDirectory, profile, settings.BuildProfile)
             {
-                Workspace = project.IsWorkspace,
+                Kind = project.Kind,
             };
             results.Add(await _cli.InstallAsync(request, onOutput, cancellationToken).ConfigureAwait(false));
         }

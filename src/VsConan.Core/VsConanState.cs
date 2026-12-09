@@ -30,6 +30,20 @@ public sealed class VsConanState
     public string? InstallFingerprint { get; set; }
 
     /// <summary>
+    /// For a workspace whose packages build separately, the packages VsConan wrote a
+    /// CMakeUserPresets.json for, relative to the root, in the order they install (dependencies first).
+    /// </summary>
+    [JsonProperty("packagePresets", NullValueHandling = NullValueHandling.Ignore)]
+    public List<string>? PackagePresets { get; set; }
+
+    /// <summary>
+    /// The "sourceDirectory" list VsConan last wrote to .vs/CMakeWorkspaceSettings.json, so it only
+    /// ever replaces its own; null if VsConan hasn't set one.
+    /// </summary>
+    [JsonProperty("sourceDirectories", NullValueHandling = NullValueHandling.Ignore)]
+    public List<string>? SourceDirectories { get; set; }
+
+    /// <summary>
     /// Per host profile, the find_package() names and targets from its last successful install, so
     /// they can be reported when nothing needs installing.
     /// </summary>

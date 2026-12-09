@@ -14,6 +14,12 @@ public enum ConanProjectKind
     /// as one CMake project, installed with <c>conan workspace super-install</c>.
     /// </summary>
     Workspace,
+
+    /// <summary>
+    /// A Conan workspace with no root CMakeLists.txt: each package is its own CMake project, installed
+    /// as an editable with <c>conan workspace install</c> and loaded by VS as one of several CMake roots.
+    /// </summary>
+    WorkspacePackages,
 }
 
 /// <summary>
@@ -47,7 +53,11 @@ public sealed class ConanProject
 
     public ConanProjectKind Kind { get; }
 
-    public bool IsWorkspace => Kind == ConanProjectKind.Workspace;
+    /// <summary>True for either kind of Conan workspace.</summary>
+    public bool IsWorkspace => Kind is ConanProjectKind.Workspace or ConanProjectKind.WorkspacePackages;
+
+    /// <summary>True for a workspace whose packages are separate CMake projects, each with its own presets.</summary>
+    public bool BuildsPackagesSeparately => Kind == ConanProjectKind.WorkspacePackages;
 
     /// <summary>The file that defines the install: the conanfile, or a workspace's conanws.py (else its conanws.yml).</summary>
     public string ConanfilePath { get; }
@@ -55,29 +65,31 @@ public sealed class ConanProject
     /// <summary>
     /// True when the conanfile (for a workspace, conanws.py's root conanfile) appears to use
     /// cmake_layout. Without it, Conan names presets by build type only, so installing several
-    /// profiles produces colliding preset names.
+    /// profiles produces colliding preset names. Always true for a workspace whose packages build
+    /// separately, as that would mean reading every package's conanfile.
     /// </summary>
     public bool UsesCmakeLayout { get; }
 
     /// <summary>
     /// False for a workspace whose conanws.py doesn't appear to define root_conanfile(), or that has
     /// only a conanws.yml: its super-install then generates no toolchain or presets for VS to use.
-    /// Always true for a conanfile.
+    /// Always true for a conanfile, and for a workspace whose packages build separately.
     /// </summary>
     public bool HasRootConanfile { get; }
 
     /// <summary>
-    /// Cheap check (file existence only) that <paramref name="directory"/> has a conanfile or a
-    /// workspace file, and a CMakeLists.txt, at its root. Suitable for frequent calls such as
-    /// command status queries.
+    /// Cheap check (file existence only) that <paramref name="directory"/> has a workspace file, or a
+    /// conanfile and a CMakeLists.txt, at its root. Suitable for frequent calls such as command
+    /// status queries.
     /// </summary>
     public static bool IsConanCMakeProject(string? directory) => FindDefinition(directory) is not null;
 
     /// <summary>
     /// Returns the Conan project rooted at <paramref name="directory"/>, or null unless it has a
-    /// CMakeLists.txt and a conanfile or workspace file. A workspace file takes precedence over a
-    /// conanfile (the root CMakeLists.txt is then the workspace's), and conanfile.py over
-    /// conanfile.txt, as in Conan.
+    /// workspace file, or a conanfile and a CMakeLists.txt. A workspace file takes precedence over a
+    /// conanfile (a root CMakeLists.txt is then the workspace's), and conanfile.py over
+    /// conanfile.txt, as in Conan. A workspace with a root CMakeLists.txt builds as one CMake
+    /// project; without one, each package builds on its own.
     /// </summary>
     public static ConanProject? Find(string? directory)
     {
@@ -93,6 +105,11 @@ public sealed class ConanProject
             return new ConanProject(directory!, kind, path, File.ReadAllText(path).Contains("cmake_layout"), hasRootConanfile: true);
         }
 
+        if (kind == ConanProjectKind.WorkspacePackages)
+        {
+            return new ConanProject(directory!, kind, path, usesCmakeLayout: true, hasRootConanfile: true);
+        }
+
         // Only conanws.py can hold the root conanfile; a conanws.yml on its own just lists packages.
         var script = Path.Combine(directory!, WorkspaceFileNames[0]);
         var text = File.Exists(script) ? File.ReadAllText(script) : string.Empty;
@@ -101,15 +118,21 @@ public sealed class ConanProject
 
     private static (ConanProjectKind Kind, string Path)? FindDefinition(string? directory)
     {
-        if (string.IsNullOrEmpty(directory) || !File.Exists(Path.Combine(directory, CMakeListsName)))
+        if (string.IsNullOrEmpty(directory))
         {
             return null;
         }
 
+        var hasCMakeLists = File.Exists(Path.Combine(directory, CMakeListsName));
         var workspace = WorkspaceFileNames.Select(name => Path.Combine(directory, name)).FirstOrDefault(File.Exists);
         if (workspace is not null)
         {
-            return (ConanProjectKind.Workspace, workspace);
+            return (hasCMakeLists ? ConanProjectKind.Workspace : ConanProjectKind.WorkspacePackages, workspace);
+        }
+
+        if (!hasCMakeLists)
+        {
+            return null;
         }
 
         var conanfile = ConanfileNames.Select(name => Path.Combine(directory, name)).FirstOrDefault(File.Exists);

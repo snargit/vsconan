@@ -4,7 +4,7 @@ namespace VsConan.Core;
 
 /// <summary>
 /// Arguments for a single install of one host profile: <c>conan install</c>, or for a workspace
-/// <c>conan workspace super-install</c>, which takes the same options.
+/// <c>conan workspace super-install</c> or <c>conan workspace install</c>, which take the same options.
 /// </summary>
 public sealed class ConanInstallRequest
 {
@@ -27,15 +27,23 @@ public sealed class ConanInstallRequest
     public bool BuildMissing { get; set; } = true;
 
     /// <summary>
-    /// Install a Conan workspace as one project: its packages' external dependencies, with the
-    /// generators of conanws.py's root conanfile. Conan finds the workspace from the working
-    /// directory, so the command takes no folder.
+    /// What to install. A <see cref="ConanProjectKind.Workspace"/> installs as one project: its
+    /// packages' external dependencies, with the generators of conanws.py's root conanfile.
+    /// <see cref="ConanProjectKind.WorkspacePackages"/> installs each package, in dependency order,
+    /// as an editable with its own generators. Conan finds a workspace from the working directory,
+    /// so neither command takes a folder.
     /// </summary>
-    public bool Workspace { get; set; }
+    public ConanProjectKind Kind { get; set; } = ConanProjectKind.Conanfile;
 
     public IReadOnlyList<string> BuildArguments()
     {
-        var args = new List<string>(Workspace ? new[] { "workspace", "super-install" } : new[] { "install", ProjectDirectory })
+        var command = Kind switch
+        {
+            ConanProjectKind.Workspace => new[] { "workspace", "super-install" },
+            ConanProjectKind.WorkspacePackages => new[] { "workspace", "install" },
+            _ => new[] { "install", ProjectDirectory },
+        };
+        var args = new List<string>(command)
         {
             "-pr:h", HostProfile,
             "-pr:b", BuildProfile,
@@ -45,9 +53,14 @@ public sealed class ConanInstallRequest
             "-c", $"tools.cmake.cmaketoolchain:generator={Generator}",
             // VsConan writes CMakeUserPresets.json once after all profiles, so VS reloads once.
             "-c", "tools.cmake.cmaketoolchain:user_presets=",
-            // The JSON graph on stdout reports where the presets were generated.
-            "--format=json",
         };
+
+        // The JSON graph on stdout reports where the presets were generated. 'conan workspace
+        // install' has no --format; its log names each package's generators folder instead.
+        if (Kind != ConanProjectKind.WorkspacePackages)
+        {
+            args.Add("--format=json");
+        }
 
         if (BuildMissing)
         {

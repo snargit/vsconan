@@ -77,17 +77,6 @@ public class WorkspaceProjectTests
     }
 
     [Fact]
-    public void Find_IgnoresAWorkspaceWithoutARootCMakeLists()
-    {
-        // Each package builds on its own: not one CMake project.
-        using var dir = new TempDirectory();
-        dir.Write("conanws.yml", WorkspaceFixture.ConanwsYml);
-        dir.Write(Path.Combine("liba", "CMakeLists.txt"));
-
-        Assert.Null(ConanProject.Find(dir.Path));
-    }
-
-    [Fact]
     public void Find_PrefersTheWorkspaceToAConanfileAndConanwsPyToConanwsYml()
     {
         using var dir = new TempDirectory();
@@ -130,7 +119,7 @@ public class WorkspaceProjectTests
     [Fact]
     public void BuildArguments_SuperInstallsAWorkspaceFromItsFolder()
     {
-        var args = new ConanInstallRequest(@"C:\src\ws", "msvc-debug", "default") { Workspace = true }.BuildArguments();
+        var args = new ConanInstallRequest(@"C:\src\ws", "msvc-debug", "default") { Kind = ConanProjectKind.Workspace }.BuildArguments();
 
         Assert.Equal(
             new[]

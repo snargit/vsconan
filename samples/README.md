@@ -7,6 +7,7 @@ A minimal setup for trying VsConan by hand. It's fully local and needs no Conan 
 | `greeting/` | Upstream dependency: a small static library packaged as a Conan recipe (`greeting/0.1`). |
 | `hello-app/` | The project to open in Visual Studio: `conanfile.txt` (requires `greeting/0.1`, uses `cmake_layout`) and a `CMakeLists.txt`. |
 | `workspace/` | A Conan workspace to open in Visual Studio: the packages `banner` (a library that requires `greeting/0.1`) and `app` (an executable that requires `banner/0.1`), built as one CMake project. Needs Conan 2.35 or later. |
+| `workspace-packages/` | The same two packages as a Conan workspace with no root `CMakeLists.txt`, so each package is its own CMake project. Needs Conan 2.35 or later. |
 
 ## Try it
 
@@ -62,9 +63,29 @@ Things to check:
 - Open `samples/workspace/banner` on its own. VsConan manages it as an ordinary conanfile
   project.
 
+## Try the workspace without a root CMakeLists.txt
+
+1. Export `greeting` as in step 1 above, if you haven't already.
+2. Open `samples/workspace-packages`. Its root has only a `conanws.yml`, so each package builds on
+   its own.
+3. Pick profiles as before. For each one, VsConan runs `conan workspace install`, which installs
+   `greeting` and generates each package's presets, `banner` first. VsConan then writes a
+   `CMakeUserPresets.json` in each package and lists `banner` and `app` as the CMake projects
+   in `.vs/CMakeWorkspaceSettings.json`.
+4. Solution Explorer shows both projects, with one list of `conan-<profile>-<build type>`
+   configurations. Build `banner` first, then build and run `app.exe`: as an editable package,
+   `app` links the library in `banner`'s build folder.
+
+Things to check:
+
+- **Tools > Conan > Show Status** reports `kind` as `workspacePerPackage`.
+- Delete `app/CMakeUserPresets.json` and reopen the folder. VsConan installs again before CMake
+  configures.
+
 ## Resetting
 
 To start over, remove the generated files from `hello-app` or `workspace` (`build/`,
-`CMakeUserPresets.json`, and `.vs/` for VsConan's state and the CMake pause). Deleting `.vs/VsConan/` alone is enough to see the
+`CMakeUserPresets.json`, and `.vs/` for VsConan's state and the CMake pause), or from each
+package of `workspace-packages` and its `.vs/`. Deleting `.vs/VsConan/` alone is enough to see the
 first-run window again. To remove the package from the cache, run
 `conan remove "greeting/*" -c`.

@@ -68,6 +68,12 @@ public static class InstallFingerprint
         }
 
         Add(FormatVersion);
+        if (project.BuildsPackagesSeparately)
+        {
+            // The same files install differently once the root CMakeLists.txt comes or goes.
+            Add("kind:packages");
+        }
+
         if (project.IsWorkspace)
         {
             foreach (var name in ConanProject.WorkspaceFileNames)

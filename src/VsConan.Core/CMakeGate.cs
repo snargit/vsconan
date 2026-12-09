@@ -67,17 +67,23 @@ public sealed class CMakeGate
         state.Save(_projectDirectory);
     }
 
-    private JObject ReadSettings()
+    /// <summary>The settings in .vs/CMakeWorkspaceSettings.json; empty if there is no file.</summary>
+    internal static JObject ReadSettings(string projectDirectory)
     {
-        var path = GetPath(_projectDirectory);
+        var path = GetPath(projectDirectory);
         return File.Exists(path) ? JObject.Parse(File.ReadAllText(path)) : new JObject();
     }
 
+    internal static void WriteSettings(string projectDirectory, JObject settings) =>
+        AtomicFile.WriteAllTextIfChanged(GetPath(projectDirectory), settings.ToString(Formatting.Indented));
+
+    private JObject ReadSettings() => ReadSettings(_projectDirectory);
+
     private void WriteEnableCMake(bool value)
     {
-        // Keep any other settings (e.g. sourceDirectory) the user has in the file.
+        // Keep any other settings (e.g. sourceDirectory) in the file.
         var settings = ReadSettings();
         settings[EnableCMake] = value;
-        AtomicFile.WriteAllTextIfChanged(GetPath(_projectDirectory), settings.ToString(Formatting.Indented));
+        WriteSettings(_projectDirectory, settings);
     }
 }

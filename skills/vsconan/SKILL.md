@@ -2,7 +2,7 @@
 name: vsconan
 description: >-
   Use when working on a C++ CMake folder opened in Visual Studio (File > Open > Folder) whose root
-  has a CMakeLists.txt and a conanfile.py, conanfile.txt or Conan workspace (conanws.py,
+  has a CMakeLists.txt and a conanfile.py or conanfile.txt, or a Conan workspace (conanws.py,
   conanws.yml), with the VsConan extension installed: adding, removing or upgrading Conan
   dependencies, changing conanfile options, conan.lock or conandata.yml, editing a workspace's
   packages, choosing Conan profiles, installing dependencies, or when Visual Studio's CMake is
@@ -22,8 +22,8 @@ A `conan install` run in a shell skips all of that. Visual Studio reconfigures i
 the install, and the presets VsConan publishes go stale. So **install through VsConan's commands,
 never with `conan install`.**
 
-VsConan only manages a folder opened with File > Open > Folder whose root has a
-`CMakeLists.txt` and either a conanfile or a Conan workspace file (`conanws.py`, `conanws.yml`).
+VsConan only manages a folder opened with File > Open > Folder whose root has a conanfile and a
+`CMakeLists.txt`, or a Conan workspace file (`conanws.py`, `conanws.yml`).
 For anything else (a `.sln`, or a conanfile in a subfolder) it does nothing, and this skill
 doesn't apply. For a workspace, also read [Conan workspaces](#conan-workspaces).
 
@@ -61,7 +61,7 @@ Pick the first of these ways to run them that you have:
 
 A result has `state` (`succeeded` or `failed`), `error` when it failed, and `result`:
 
-- **Status** (`ShowStatus`, `SelectProfiles`): `kind` (`conanfile` or `workspace`),
+- **Status** (`ShowStatus`, `SelectProfiles`): `kind` (`conanfile`, `workspace` or `workspacePerPackage`),
   `conanfile`, `workspacePackages` (a workspace's package folders), `hostProfiles`,
   `buildProfile`, `availableProfiles`, `upToDate`, `installing`, `cmakePaused`,
   `usesCmakeLayout` and `configurePresets`.
@@ -143,6 +143,28 @@ with its own conanfile, listed in `conanws.yml` or computed by `conanws.py`. The
   the user to upgrade Conan, for example with `pip install -U conan`. Don't install the workspace
   with Conan in a shell instead.
 
+### A workspace whose packages build separately
+
+When `kind` is `workspacePerPackage`, the workspace has no root `CMakeLists.txt`: each package
+is its own CMake project. VsConan installs with `conan workspace install`, which installs each
+package in dependency order and the workspace's packages as editables. What's above applies,
+except:
+
+- **Each package's conanfile** follows the [rules for the conanfile](#rules-for-the-conanfile).
+  There is no root conanfile, so `conanws.py` needs no `root_conanfile()`.
+- **Each package** gets its own `CMakeUserPresets.json`, and Visual Studio loads each package
+  with a `CMakeLists.txt` as a separate CMake project, from `"sourceDirectory"` in
+  `.vs/CMakeWorkspaceSettings.json`, which VsConan writes in dependency order.
+- **Build a package's workspace dependencies before the package**, in that order: its
+  `find_package` finds their libraries in their build folders. Visual Studio's Build All builds
+  only the package that holds the startup item. Until a dependency is built, configuring a
+  package that uses it fails with `Library '...' not found in package`: build the dependency,
+  then reconfigure the package.
+- **Don't add a root `CMakeLists.txt`** unless the user asks for one: it turns the workspace into
+  one CMake project.
+- **There's no `cmakeUsage`.** Read each package's `CMakeLists.txt` for how it uses its
+  dependencies.
+
 ## Profiles
 
 - Profiles live in the Conan home's `profiles` folder. To find the home, run `conan config home`
@@ -160,12 +182,14 @@ with its own conanfile, listed in `conanws.yml` or computed by `conanws.py`. The
 
 Don't edit these by hand. VsConan rewrites them or relies on them:
 
-- `CMakeUserPresets.json`, when it has a `vendor.conan` key. A hand-written one is never
-  overwritten, and the hints say so. It may be the user's: ask before removing it.
+- `CMakeUserPresets.json`, when it has a `vendor.conan` key (in each package of a
+  `workspacePerPackage` workspace). A hand-written one is never overwritten, and the hints say
+  so. It may be the user's: ask before removing it.
 - The `build/<profile>/...` folders Conan generates.
 - `.vs/VsConan/` (`settings.json` holds the user's chosen profiles; `state.json`; results).
 - `"enableCMake"` in `.vs/CMakeWorkspaceSettings.json`. VsConan turns it off while installing
-  and back on afterwards. It leaves it off if someone else turned it off.
+  and back on afterwards. It leaves it off if someone else turned it off. For a
+  `workspacePerPackage` workspace, `"sourceDirectory"` there too.
 
 ## When something's wrong
 
@@ -177,7 +201,7 @@ Don't edit these by hand. VsConan rewrites them or relies on them:
 | `Invalid setting` / `compiler.version` errors | The profile doesn't match an installed toolset or a valid setting. Fix the profile (ask the user if it's theirs), then install. |
 | `Could not run 'conan'` | Conan 2 isn't on the PATH Visual Studio started with. Tell the user. |
 | `conanTooOld` | The folder is a Conan workspace, and the Conan on PATH is older than 2.35. Ask the user to upgrade Conan, then install again. |
-| No `conan-*` configurations after a successful install | Check the hints: usually the conanfile is missing `cmake_layout` or `CMakeToolchain`. For a workspace, `conanws.py` may define no `root_conanfile()`. |
+| No `conan-*` configurations after a successful install | Check the hints: usually the conanfile is missing `cmake_layout` or `CMakeToolchain`. For a workspace, `conanws.py` may define no `root_conanfile()`; for `workspacePerPackage`, a package's conanfile may lack them. |
 
 ## Visual Studio nobody is watching
 
