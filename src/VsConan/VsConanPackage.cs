@@ -33,6 +33,11 @@ public sealed class VsConanPackage : AsyncPackage
         AddCommand(commandService, PackageIds.SelectProfilesCommand, args => controller.SelectProfilesAsync(args, DisposalToken));
         AddCommand(commandService, PackageIds.ShowStatusCommand, controller.ShowStatusAsync);
 
+        // Only a workspace of separate CMake projects needs it, but automation can run it on any Conan
+        // folder, to be told how that one builds.
+        AddCommand(commandService, PackageIds.BuildWorkspaceCommand, controller.BuildWorkspaceAsync,
+            visible: () => controller.BuildsPackagesSeparately);
+
         _solution = (IVsSolution?)await GetServiceAsync(typeof(SVsSolution))
             ?? throw new InvalidOperationException("SVsSolution is unavailable.");
 
@@ -55,7 +60,7 @@ public sealed class VsConanPackage : AsyncPackage
     /// <paramref name="execute"/> gets the command's arguments: null from the menu, the argument string
     /// when automation runs it by name (e.g. DTE.ExecuteCommand("Conan.InstallDependencies", "/id:42")).
     /// </summary>
-    private void AddCommand(OleMenuCommandService commandService, int id, Func<string?, Task> execute)
+    private void AddCommand(OleMenuCommandService commandService, int id, Func<string?, Task> execute, Func<bool>? visible = null)
     {
         var command = new OleMenuCommand(
             (_, e) =>
@@ -70,7 +75,11 @@ public sealed class VsConanPackage : AsyncPackage
             // arguments or switches"). "$" means any argument string.
             ParametersDescription = "$",
         };
-        command.BeforeQueryStatus += (_, _) => command.Visible = command.Enabled = _controller?.IsActive == true;
+        command.BeforeQueryStatus += (_, _) =>
+        {
+            command.Enabled = _controller?.IsActive == true;
+            command.Visible = command.Enabled && (visible is null || visible());
+        };
         commandService.AddCommand(command);
     }
 

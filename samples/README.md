@@ -73,14 +73,19 @@ Things to check:
    `CMakeUserPresets.json` in each package and lists `banner` and `app` as the CMake projects
    in `.vs/CMakeWorkspaceSettings.json`.
 4. Solution Explorer shows both projects, with one list of `conan-<profile>-<build type>`
-   configurations. Build `banner` first, then build and run `app.exe`: as an editable package,
-   `app` links the library in `banner`'s build folder.
+   configurations. `app` fails to configure (`Library 'banner' not found in package`): as an
+   editable package, it links the library in `banner`'s build folder, which isn't built yet.
+5. Run **Tools > Conan > Build Workspace**. The **Conan** pane shows `banner` building, then
+   `app`, and then Visual Studio reloads both projects without the configure error. Run
+   `app.exe`.
 
 Things to check:
 
 - **Tools > Conan > Show Status** reports `kind` as `workspacePerPackage`.
 - Delete `app/CMakeUserPresets.json` and reopen the folder. VsConan installs again before CMake
   configures.
+- Change `banner/src/banner.cpp` and run **Build Workspace** again. It rebuilds `banner`, then
+  relinks `app`.
 
 ## Resetting
 

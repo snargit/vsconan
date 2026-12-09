@@ -23,11 +23,14 @@ Works in Windows PowerShell 5.1 and PowerShell 7.
 
 .EXAMPLE
 .\Invoke-VsConan.ps1 InstallDependencies
+
+.EXAMPLE
+.\Invoke-VsConan.ps1 BuildWorkspace -Preset conan-default-release
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('ShowStatus', 'SelectProfiles', 'InstallDependencies')]
+    [ValidateSet('ShowStatus', 'SelectProfiles', 'InstallDependencies', 'BuildWorkspace')]
     [string] $Command,
 
     # The folder open in Visual Studio; default: the current directory.
@@ -42,7 +45,10 @@ param(
     # InstallDependencies: reinstall even if nothing has changed.
     [switch] $Force,
 
-    # Most seconds to wait for the command to finish (installs that build packages take long).
+    # BuildWorkspace: the configure preset to build; omit for the one selected in Visual Studio.
+    [string] $Preset,
+
+    # Most seconds to wait for the command to finish (installs that build packages, and builds, take long).
     [int] $TimeoutSeconds = 1800
 )
 
@@ -169,6 +175,10 @@ if ($Command -eq 'SelectProfiles') {
 if ($Command -eq 'InstallDependencies' -and $Force) {
     $arguments += '/force'
 }
+if ($Command -eq 'BuildWorkspace' -and $Preset) {
+    if ($Preset.Trim() -match '\s') { Fail "Not a configure preset name: '$Preset'." }
+    $arguments += "/preset:$($Preset.Trim())"
+}
 $id = [guid]::NewGuid().ToString('N')
 $arguments += "/id:$id"
 
@@ -215,4 +225,4 @@ while ((Get-Date) -lt $deadline) {
         if ($result.state -eq 'succeeded') { exit 0 } else { exit 1 }
     }
 }
-Fail "$name is still running after $TimeoutSeconds s (see the Conan output pane). ShowStatus reports installing until it finishes."
+Fail "$name is still running after $TimeoutSeconds s (see the Conan output pane). ShowStatus reports installing or building until it finishes."

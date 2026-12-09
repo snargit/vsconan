@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -27,7 +29,11 @@ internal sealed class ConanController
 
     private CancellationTokenSource _folderSession = new();
     private string? _openFolder;
+    /// <summary><see cref="Idle"/>, <see cref="InstallRunning"/> or <see cref="BuildRunning"/>: one at a time.</summary>
     private int _busy;
+    private const int Idle = 0;
+    private const int InstallRunning = 1;
+    private const int BuildRunning = 2;
     private ConanInputWatcher? _watcher;
     /// <summary>Set when the Conan inputs changed during an install, to recheck when it finishes.</summary>
     private int _recheckAfterInstall;
@@ -45,6 +51,12 @@ internal sealed class ConanController
     /// so the commands appear as soon as the files are added.
     /// </summary>
     public bool IsActive => ConanProject.IsConanCMakeProject(_openFolder);
+
+    /// <summary>
+    /// True when the open folder is a workspace whose packages are separate CMake projects, the only
+    /// kind Build Workspace builds: Build All already builds a single CMake project in order.
+    /// </summary>
+    public bool BuildsPackagesSeparately => ConanProject.Find(_openFolder)?.BuildsPackagesSeparately == true;
 
     /// <summary>Conan, run in the project folder so Conan honours a .conanrc there (see <see cref="ConanCli"/>).</summary>
     private static ConanCli Cli(ConanProject project) => new(ConanExecutable, project.RootDirectory);
@@ -187,6 +199,16 @@ internal sealed class ConanController
     public Task ShowStatusAsync(string? arguments) =>
         RunAutomationAsync("Conan.ShowStatus", arguments ?? string.Empty, AutomateShowStatusAsync, showOutput: true);
 
+    /// <summary>
+    /// Conan.BuildWorkspace: installs if the dependencies are out of date, then builds the workspace's
+    /// packages in dependency order (see <see cref="WorkspaceBuild"/>). With arguments it reports to
+    /// <see cref="CommandResult"/>; without, it's the menu command and builds Visual Studio's selected configuration.
+    /// </summary>
+    public Task BuildWorkspaceAsync(string? arguments) =>
+        IsAutomation(arguments)
+            ? RunAutomationAsync("Conan.BuildWorkspace", arguments!, AutomateBuildWorkspaceAsync)
+            : BuildWorkspaceInteractiveAsync();
+
     private static bool IsAutomation(string? arguments) => !string.IsNullOrWhiteSpace(arguments);
 
     private async Task InstallInteractiveAsync(CancellationToken cancellationToken)
@@ -276,6 +298,7 @@ internal sealed class ConanController
         {
             result.State = CommandResult.Failed;
             result.Error = DescribeForCaller(ex);
+            result.Result = (ex as AutomationException)?.Result;
         }
 
         result.CompletedAt = DateTimeOffset.Now;
@@ -330,25 +353,214 @@ internal sealed class ConanController
                 "No Conan profiles are selected for this folder. Run Conan.SelectProfiles <profiles> first.");
         }
 
-        // One install at a time: an automated request waits for the running one (e.g. started by an
-        // input change) and then runs, which usually finds the dependencies up to date.
+        return InstallReport.Create(project, await InstallWhenIdleAsync(project, settings, arguments.Force, activateOutput: false));
+    }
+
+    /// <summary>
+    /// One install or build at a time: waits for the running one (e.g. an install started by an input
+    /// change) and then installs, which usually finds the dependencies up to date.
+    /// </summary>
+    private async Task<SyncResult> InstallWhenIdleAsync(ConanProject project, VsConanSettings settings, bool force, bool activateOutput)
+    {
         while (true)
         {
-            while (Installing)
+            while (Volatile.Read(ref _busy) != Idle)
             {
                 await Task.Delay(500, _folderSession.Token);
             }
 
             try
             {
-                var result = await SyncCoreAsync(project, settings, arguments.Force, activateOutput: false);
-                return InstallReport.Create(project, result);
+                return await SyncCoreAsync(project, settings, force, activateOutput);
             }
-            catch (InvalidOperationException ex) when (ex.Message == AlreadyRunning)
+            catch (InvalidOperationException ex) when (ex.Message is AlreadyRunning or AlreadyBuilding)
             {
-                // Another install started in between: wait for that one too.
+                // Another one started in between: wait for that one too.
             }
         }
+    }
+
+    private async Task<object> AutomateBuildWorkspaceAsync(ConanProject project, AutomationArguments arguments)
+    {
+        if (!project.BuildsPackagesSeparately)
+        {
+            throw new AutomationException(CallerHints.BuildWorkspaceNeedsPackages(
+                project.Kind == ConanProjectKind.Workspace ? "workspace" : "conanfile"));
+        }
+
+        var settings = VsConanSettings.Load(project.RootDirectory);
+        if (settings.HostProfiles.Count == 0)
+        {
+            throw new AutomationException(
+                "No Conan profiles are selected for this folder. Run Conan.SelectProfiles <profiles> first.");
+        }
+
+        var install = InstallReport.Create(project, await InstallWhenIdleAsync(project, settings, force: false, activateOutput: false));
+        var preset = ChooseConfigurePreset(project, arguments.ConfigurePreset)
+            ?? throw new AutomationException(CallerHints.ChooseConfigurePreset(
+                DependencySync.CurrentConfigurePresetNames(project), arguments.ConfigurePreset));
+
+        var result = await BuildCoreAsync(project, preset, activateOutput: false);
+        var report = BuildReport.Create(project, install, result);
+        if (!result.Succeeded)
+        {
+            var failed = report.Packages.First(p => p.Outcome is "failed" or "noConfiguration");
+            throw new AutomationException(
+                failed.Outcome == "failed"
+                    ? $"{failed.Folder} failed to build with {preset}; the result has its errorOutput."
+                    : $"{failed.Folder} has no {preset} configure preset.",
+                report);
+        }
+
+        return report;
+    }
+
+    private async Task BuildWorkspaceInteractiveAsync()
+    {
+        try
+        {
+            var project = await FindOpenProjectAsync();
+            if (project is null || !project.BuildsPackagesSeparately)
+            {
+                return; // The menu item is only shown for such a workspace.
+            }
+
+            var settings = VsConanSettings.Load(project.RootDirectory);
+            if (settings.HostProfiles.Count == 0)
+            {
+                _output.WriteLine("No Conan profiles are selected for this folder. Use Tools > Conan > Select Profiles... first.");
+                await _output.ActivateAsync();
+                return;
+            }
+
+            await _output.ActivateAsync();
+            await InstallWhenIdleAsync(project, settings, force: false, activateOutput: true);
+
+            var preset = ChooseConfigurePreset(project, requested: null);
+            if (preset is null)
+            {
+                var presets = DependencySync.CurrentConfigurePresetNames(project);
+                _output.WriteLine(presets.Count == 0
+                    ? "There are no configure presets to build: install the dependencies first (Tools > Conan > Install Dependencies)."
+                    : "Choose a configuration in the toolbar, then build the workspace again. Its configurations: " + string.Join(", ", presets) + ".");
+                return;
+            }
+
+            await BuildCoreAsync(project, preset, activateOutput: true);
+        }
+        catch (OperationCanceledException)
+        {
+            _output.WriteLine("Workspace build cancelled.");
+        }
+        catch (Exception ex)
+        {
+            ReportException(ex);
+        }
+    }
+
+    /// <summary>
+    /// The configure preset to build: the requested one, else the one selected in Visual Studio's
+    /// toolbar, else the only one; null if none of those is one of the packages' presets.
+    /// </summary>
+    private static string? ChooseConfigurePreset(ConanProject project, string? requested)
+    {
+        var presets = DependencySync.CurrentConfigurePresetNames(project);
+        if (requested is not null)
+        {
+            return presets.Contains(requested) ? requested : null;
+        }
+
+        var active = WorkspaceBuild.ActiveConfigurePreset(project.RootDirectory);
+        if (active is not null && presets.Contains(active))
+        {
+            return active;
+        }
+
+        return presets.Count == 1 ? presets[0] : null;
+    }
+
+    /// <summary>
+    /// Builds the packages. If any had to be configured, CMake is paused for the build and resumed
+    /// after it, so Visual Studio loads its CMake projects again: it doesn't notice a configure it didn't
+    /// run, and keeps reporting the configure that failed before the package's dependencies were built.
+    /// </summary>
+    private async Task<WorkspaceBuildResult> BuildCoreAsync(ConanProject project, string preset, bool activateOutput)
+    {
+        var running = Interlocked.CompareExchange(ref _busy, BuildRunning, Idle);
+        if (running != Idle)
+        {
+            throw new InvalidOperationException(running == BuildRunning ? AlreadyBuilding : AlreadyRunning);
+        }
+
+        var cancellationToken = _folderSession.Token;
+        var gate = new CMakeGate(project.RootDirectory);
+        var paused = false;
+        try
+        {
+            await TaskScheduler.Default;
+            var unconfigured = WorkspaceBuild.UnconfiguredPackages(project, preset);
+            if (unconfigured.Count > 0)
+            {
+                paused = gate.IsCMakeEnabled;
+                gate.Close();
+            }
+
+            if (activateOutput && !Unattended.IsSet())
+            {
+                await _output.ActivateAsync();
+            }
+
+            await SetStatusTextAsync($"Conan: building the workspace ({preset})...");
+            await TaskScheduler.Default;
+            var (cmake, ninja, installer) = VisualStudioTools();
+            var result = await new WorkspaceBuild(cmake, ninja, installer).RunAsync(project, preset, _output.WriteLine, cancellationToken);
+
+            var built = result.Packages.Count(p => p.Outcome == PackageBuildOutcome.Built);
+            _output.WriteLine($"========== Workspace build: {built} of {result.Packages.Count} package(s) built ({preset}) ==========");
+            if (paused)
+            {
+                _output.WriteLine("Visual Studio reloads its CMake projects to pick up the packages that were configured.");
+            }
+
+            await SetStatusTextAsync(result.Succeeded ? "Conan: workspace built" : "Conan: workspace build failed");
+            return result;
+        }
+        finally
+        {
+            // As after an install: resume even on failure, unless the folder is closing.
+            if (paused && !cancellationToken.IsCancellationRequested)
+            {
+                gate.Open();
+            }
+
+            ReleaseBusy(project);
+        }
+    }
+
+    /// <summary>
+    /// The folders of the cmake.exe and ninja.exe that come with this Visual Studio, so a package's
+    /// build folder is configured by the same CMake as Visual Studio uses, and of the installer's
+    /// vswhere.exe, which Conan's vcvarsall.bat call runs; nulls to use those on PATH.
+    /// </summary>
+    private static (string? CMake, string? Ninja, string? Installer) VisualStudioTools()
+    {
+        string? cmake = null, ninja = null;
+        try
+        {
+            var ide = Path.GetDirectoryName(Process.GetCurrentProcess().MainModule!.FileName)!;
+            var root = Path.Combine(ide, "CommonExtensions", "Microsoft", "CMake");
+            cmake = Path.Combine(root, "CMake", "bin");
+            ninja = Path.Combine(root, "Ninja");
+            cmake = File.Exists(Path.Combine(cmake, "cmake.exe")) ? cmake : null;
+            ninja = Directory.Exists(ninja) ? ninja : null;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or NotSupportedException)
+        {
+        }
+
+        var installer = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft Visual Studio", "Installer");
+        return (cmake, ninja, File.Exists(Path.Combine(installer, "vswhere.exe")) ? installer : null);
     }
 
     private async Task<object> AutomateShowStatusAsync(ConanProject project, AutomationArguments arguments)
@@ -356,10 +568,12 @@ internal sealed class ConanController
         await TaskScheduler.Default;
         var cli = Cli(project);
         var available = await cli.ListProfilesAsync(_folderSession.Token);
-        return await ProjectStatus.CreateAsync(project, cli, available, _folderSession.Token, Installing);
+        return await ProjectStatus.CreateAsync(project, cli, available, _folderSession.Token, Installing, Building);
     }
 
-    private bool Installing => Volatile.Read(ref _busy) == 1;
+    private bool Installing => Volatile.Read(ref _busy) == InstallRunning;
+
+    private bool Building => Volatile.Read(ref _busy) == BuildRunning;
 
     private string DescribeForCaller(Exception ex) => ex switch
     {
@@ -370,6 +584,7 @@ internal sealed class ConanController
     };
 
     private const string AlreadyRunning = "A Conan install is already running.";
+    private const string AlreadyBuilding = "A workspace build is running.";
 
     /// <summary>The menu commands' install: reports to the Conan output pane rather than throwing.</summary>
     private async Task SyncAsync(ConanProject project, VsConanSettings settings, bool force)
@@ -386,13 +601,20 @@ internal sealed class ConanController
         {
             _output.WriteLine(ex.Message);
         }
+        catch (InvalidOperationException ex) when (ex.Message == AlreadyBuilding)
+        {
+            // Installing would rewrite the generated files the build is using: install when it finishes.
+            Interlocked.Exchange(ref _recheckAfterInstall, 1);
+            _output.WriteLine("The Conan install waits for the workspace build to finish.");
+        }
     }
 
     private async Task<SyncResult> SyncCoreAsync(ConanProject project, VsConanSettings settings, bool force, bool activateOutput = true)
     {
-        if (Interlocked.Exchange(ref _busy, 1) == 1)
+        var running = Interlocked.CompareExchange(ref _busy, InstallRunning, Idle);
+        if (running != Idle)
         {
-            throw new InvalidOperationException(AlreadyRunning);
+            throw new InvalidOperationException(running == BuildRunning ? AlreadyBuilding : AlreadyRunning);
         }
 
         var cancellationToken = _folderSession.Token;
@@ -430,6 +652,12 @@ internal sealed class ConanController
             ReportResult(result);
             await OfferTargetsViewOnceAsync(project, result);
 
+            if (willInstall && project.BuildsPackagesSeparately && result.Profiles.Any(r => r.Succeeded))
+            {
+                _output.WriteLine("Visual Studio configures each package of the workspace separately, and a package fails to configure "
+                    + "until the workspace packages it uses are built. Use Tools > Conan > Build Workspace to build them in dependency order.");
+            }
+
             if (willInstall)
             {
                 var failed = result.Profiles.Count(r => !r.Succeeded);
@@ -446,13 +674,19 @@ internal sealed class ConanController
         }
         finally
         {
-            Interlocked.Exchange(ref _busy, 0);
-            if (Interlocked.Exchange(ref _recheckAfterInstall, 0) == 1)
-            {
-                _package.JoinableTaskFactory
-                    .RunAsync(() => OnInputsChangedAsync(project, new[] { "files changed during the install" }))
-                    .FileAndForget("VsConan/RecheckAfterInstall");
-            }
+            ReleaseBusy(project);
+        }
+    }
+
+    /// <summary>Ends an install or build, and checks the inputs again if they changed while it ran.</summary>
+    private void ReleaseBusy(ConanProject project)
+    {
+        Interlocked.Exchange(ref _busy, Idle);
+        if (Interlocked.Exchange(ref _recheckAfterInstall, 0) == 1)
+        {
+            _package.JoinableTaskFactory
+                .RunAsync(() => OnInputsChangedAsync(project, new[] { "files changed during the install or build" }))
+                .FileAndForget("VsConan/RecheckAfterInstall");
         }
     }
 
@@ -516,7 +750,7 @@ internal sealed class ConanController
                 return;
             }
 
-            if (Volatile.Read(ref _busy) == 1)
+            if (Volatile.Read(ref _busy) != Idle)
             {
                 Interlocked.Exchange(ref _recheckAfterInstall, 1);
                 return;
@@ -701,9 +935,13 @@ internal sealed class ConanController
     /// <summary>A problem with an automation request; the message is for the caller.</summary>
     private sealed class AutomationException : Exception
     {
-        public AutomationException(string message)
+        public AutomationException(string message, object? result = null)
             : base(message)
         {
+            Result = result;
         }
+
+        /// <summary>What the command did before it failed, for the caller (e.g. a <see cref="BuildReport"/>).</summary>
+        public object? Result { get; }
     }
 }

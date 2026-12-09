@@ -20,6 +20,9 @@ public sealed class AutomationArguments
     /// <summary><c>/build:&lt;profile&gt;</c>: the build profile (<c>-pr:b</c>).</summary>
     public string? BuildProfile { get; private set; }
 
+    /// <summary><c>/preset:&lt;name&gt;</c>: the configure preset to build (Conan.BuildWorkspace).</summary>
+    public string? ConfigurePreset { get; private set; }
+
     public List<string> HostProfiles { get; } = new();
 
     /// <summary>Problems with the arguments, such as unknown switches.</summary>
@@ -50,11 +53,14 @@ public sealed class AutomationArguments
                 case "build" when !string.IsNullOrEmpty(value):
                     arguments.BuildProfile = value;
                     break;
+                case "preset" when !string.IsNullOrEmpty(value):
+                    arguments.ConfigurePreset = value;
+                    break;
                 case "force" when value is null:
                     arguments.Force = true;
                     break;
                 default:
-                    arguments.Errors.Add($"Unknown or malformed switch '{token}'. Expected /id:<token>, /force or /build:<profile>.");
+                    arguments.Errors.Add($"Unknown or malformed switch '{token}'. Expected /id:<token>, /force, /build:<profile> or /preset:<configure preset>.");
                     break;
             }
         }

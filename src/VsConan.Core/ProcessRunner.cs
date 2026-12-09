@@ -28,15 +28,28 @@ internal static class ProcessRunner
     /// <paramref name="streamStandardOutput"/> is false, are passed to <paramref name="onOutput"/>
     /// (on a background thread). stdout is also returned so callers can parse it.
     /// </summary>
-    public static async Task<ProcessResult> RunAsync(
+    public static Task<ProcessResult> RunAsync(
         string fileName,
         IEnumerable<string> arguments,
         string? workingDirectory,
         Action<string>? onOutput,
         CancellationToken cancellationToken,
+        bool streamStandardOutput = true) =>
+        RunCommandLineAsync(
+            fileName, string.Join(" ", arguments.Select(QuoteArgument)), workingDirectory, onOutput, cancellationToken, streamStandardOutput);
+
+    /// <summary>
+    /// <see cref="RunAsync"/> with the command line as it is, for programs that don't parse it by the
+    /// CommandLineToArgvW rules (cmd.exe).
+    /// </summary>
+    public static async Task<ProcessResult> RunCommandLineAsync(
+        string fileName,
+        string commandLine,
+        string? workingDirectory,
+        Action<string>? onOutput,
+        CancellationToken cancellationToken,
         bool streamStandardOutput = true)
     {
-        var commandLine = string.Join(" ", arguments.Select(QuoteArgument));
         var startInfo = CreateStartInfo(fileName, commandLine, workingDirectory);
         try
         {

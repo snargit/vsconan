@@ -39,7 +39,7 @@ public sealed class CommandResult
     [JsonProperty("error", NullValueHandling = NullValueHandling.Ignore)]
     public string? Error { get; set; }
 
-    /// <summary>A <see cref="ProjectStatus"/> or <see cref="InstallReport"/>, depending on the command.</summary>
+    /// <summary>A <see cref="ProjectStatus"/>, <see cref="InstallReport"/> or <see cref="BuildReport"/>, depending on the command.</summary>
     [JsonProperty("result", NullValueHandling = NullValueHandling.Ignore)]
     public object? Result { get; set; }
 
@@ -143,6 +143,10 @@ public sealed class ProjectStatus
     [JsonProperty("installing")]
     public bool Installing { get; set; }
 
+    /// <summary>True while Conan.BuildWorkspace is building the workspace's packages.</summary>
+    [JsonProperty("building")]
+    public bool Building { get; set; }
+
     /// <summary>True while VS's CMake integration is turned off for this folder (by VsConan or the user).</summary>
     [JsonProperty("cmakePaused")]
     public bool CMakePaused { get; set; }
@@ -166,7 +170,7 @@ public sealed class ProjectStatus
     /// <param name="cli">Conan, run in the project folder; used to check whether the install is up to date.</param>
     public static async Task<ProjectStatus> CreateAsync(
         ConanProject project, ConanCli cli, IReadOnlyList<string>? availableProfiles, CancellationToken cancellationToken,
-        bool installing = false)
+        bool installing = false, bool building = false)
     {
         var directory = project.RootDirectory;
         var settings = VsConanSettings.Load(directory);
@@ -187,6 +191,7 @@ public sealed class ProjectStatus
             BuildProfile = settings.BuildProfile,
             UpToDate = upToDate,
             Installing = installing,
+            Building = building,
             CMakePaused = !new CMakeGate(directory).IsCMakeEnabled,
             ConfigurePresets = DependencySync.CurrentConfigurePresetNames(project).ToList(),
             AvailableProfiles = availableProfiles?.ToList(),
@@ -270,7 +275,100 @@ public sealed class ProjectStatus
             hints.Add(CallerHints.CMakeTurnedOffByUser);
         }
 
+        // Visual Studio configures each package separately, and one fails until its workspace dependencies are built.
+        if (project.BuildsPackagesSeparately && UpToDate && !Installing && !Building
+            && WorkspaceBuild.ActiveConfigurePreset(project.RootDirectory) is { } active
+            && ConfigurePresets.Contains(active))
+        {
+            var unbuilt = WorkspaceBuild.UnconfiguredPackages(project, active);
+            if (unbuilt.Count > 0)
+            {
+                hints.Add(CallerHints.PackagesNotConfigured(
+                    unbuilt.Select(folder => UserPresetsFile.RelativePath(project.RootDirectory, folder)).ToList(), active));
+            }
+        }
+
         return hints.Count > 0 ? hints : null;
+    }
+}
+
+/// <summary>The outcome of Conan.BuildWorkspace: the install it ran first, then each package's build.</summary>
+public sealed class BuildReport
+{
+    [JsonProperty("configurePreset")]
+    public string ConfigurePreset { get; set; } = string.Empty;
+
+    /// <summary>The install that ran first, which usually finds the dependencies up to date.</summary>
+    [JsonProperty("install")]
+    public InstallReport Install { get; set; } = new();
+
+    /// <summary>The packages in the order they build: dependencies first.</summary>
+    [JsonProperty("packages")]
+    public List<PackageOutcome> Packages { get; set; } = new();
+
+    /// <summary>What the caller should do next, in words meant for it; omitted when there's nothing to do.</summary>
+    [JsonProperty("hints", NullValueHandling = NullValueHandling.Ignore)]
+    public List<string>? Hints { get; set; }
+
+    public static BuildReport Create(ConanProject project, InstallReport install, WorkspaceBuildResult result)
+    {
+        var report = new BuildReport
+        {
+            ConfigurePreset = result.ConfigurePreset,
+            Install = install,
+            Packages = result.Packages
+                .Select(p => new PackageOutcome
+                {
+                    Folder = UserPresetsFile.RelativePath(project.RootDirectory, p.Folder),
+                    Outcome = p.Outcome switch
+                    {
+                        PackageBuildOutcome.Built => "built",
+                        PackageBuildOutcome.Failed => "failed",
+                        PackageBuildOutcome.NotBuilt => "notBuilt",
+                        _ => "noConfiguration",
+                    },
+                    Configured = p.Configured,
+                    ExitCode = p.Outcome == PackageBuildOutcome.Failed ? p.ExitCode : null,
+                    ErrorOutput = p.ErrorOutput,
+                })
+                .ToList(),
+        };
+
+        var hints = new List<string>();
+        if (report.Packages.FirstOrDefault(p => p.Outcome == "failed") is { } failed)
+        {
+            hints.Add(CallerHints.PackageBuildFailed(failed.Folder));
+        }
+
+        if (report.Packages.FirstOrDefault(p => p.Outcome == "noConfiguration") is { } missing)
+        {
+            hints.Add(CallerHints.PackageHasNoConfiguration(missing.Folder, result.ConfigurePreset));
+        }
+
+        report.Hints = hints.Count > 0 ? hints : null;
+        return report;
+    }
+
+    public sealed class PackageOutcome
+    {
+        /// <summary>The package folder, relative to the workspace folder.</summary>
+        [JsonProperty("folder")]
+        public string Folder { get; set; } = string.Empty;
+
+        /// <summary>built, failed, notBuilt (an earlier package failed) or noConfiguration (no such configure preset).</summary>
+        [JsonProperty("outcome")]
+        public string Outcome { get; set; } = string.Empty;
+
+        /// <summary>True if the package had no build files, so CMake's configure step ran first.</summary>
+        [JsonProperty("configured")]
+        public bool Configured { get; set; }
+
+        [JsonProperty("exitCode", NullValueHandling = NullValueHandling.Ignore)]
+        public int? ExitCode { get; set; }
+
+        /// <summary>For a failed package, the end of the output, where CMake or the compiler reports the error.</summary>
+        [JsonProperty("errorOutput", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ErrorOutput { get; set; }
     }
 }
 
@@ -382,7 +480,7 @@ public sealed class InstallReport
 /// The hints in automation results: what to do next, worded for whoever made the call (often an
 /// agent), and naming VsConan's own commands, which hold whatever drives them.
 /// </summary>
-internal static class CallerHints
+public static class CallerHints
 {
     public static string NoProfiles(bool cmakePaused) =>
         "No host profiles are selected, so no dependencies are installed"
@@ -451,6 +549,33 @@ internal static class CallerHints
     public static string NoPackagePresets(IReadOnlyList<string> profiles) =>
         $"Conan wrote no CMakePresets.json in any of the workspace's packages for {Name(profiles)}, so Visual Studio has no configuration for it. "
         + "Each package's conanfile needs the CMakeToolchain generator, CMakeDeps for find_package, and cmake_layout(self) in layout().";
+
+    public static string PackagesNotConfigured(IReadOnlyList<string> packages, string configurePreset) =>
+        $"{Packages(packages)} no build files for '{configurePreset}', the configuration selected in Visual Studio. "
+        + "Visual Studio configures each package separately, and a package fails to configure (\"Library ... not found in package\") "
+        + "until its workspace dependencies are built. Run Conan.BuildWorkspace to build the packages in dependency order.";
+
+    public static string PackageBuildFailed(string package) =>
+        $"{package} failed to build: errorOutput has the end of its output, and the Conan pane of the Output window has the full log. "
+        + "The packages after it weren't built, since they may need it. Fix the cause, then run Conan.BuildWorkspace again.";
+
+    public static string PackageHasNoConfiguration(string package, string configurePreset) =>
+        $"{package} has no '{configurePreset}' configure preset, so it and the packages after it weren't built. "
+        + "Check configurePresets in Conan.ShowStatus, and run Conan.InstallDependencies if the package's presets are missing.";
+
+    public static string BuildWorkspaceNeedsPackages(string kind) =>
+        $"Conan.BuildWorkspace builds a workspace whose packages are separate CMake projects (kind workspacePerPackage); this folder's kind is {kind}, "
+        + "one CMake project. Build it with Visual Studio's Build > Build All, or with cmake --build --preset <configure preset> in the folder.";
+
+    public static string ChooseConfigurePreset(IReadOnlyList<string> presets, string? requested = null) =>
+        presets.Count == 0
+            ? "There are no configure presets to build: run Conan.InstallDependencies first."
+            : requested is null
+                ? $"Pass the configure preset to build, as /preset:<name>, one of: {string.Join(", ", presets)}."
+                : $"The packages have no configure preset '{requested}'. Pass one of: {string.Join(", ", presets)}.";
+
+    private static string Packages(IReadOnlyList<string> packages) =>
+        packages.Count == 1 ? $"Package '{packages[0]}' has" : $"Packages {string.Join(", ", packages.Select(p => $"'{p}'"))} have";
 
     private static string Name(IReadOnlyList<string> profiles) =>
         (profiles.Count == 1 ? "profile " : "profiles ") + string.Join(", ", profiles.Select(p => $"'{p}'"));

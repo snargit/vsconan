@@ -182,16 +182,48 @@ date.
   first, and Visual Studio loads each as a CMake project. VsConan only replaces a list it wrote:
   if you set `"sourceDirectory"` yourself, it leaves yours and warns. It removes its own when the
   workspace gets a root `CMakeLists.txt`.
-- **Building.** Build a package's workspace dependencies before the package: as editables, the
-  package's `find_package` finds their headers in their folders and their libraries in their
-  build folders. **Build > Build All** builds only the package that holds the startup item, so
-  build the others from their `CMakeLists.txt`'s context menu, in the order `"sourceDirectory"`
-  lists them. Until a dependency's library is built, configuring a package that uses it fails
-  (`Library '...' not found in package`): build the dependency, then reconfigure the package (for
-  example, by reopening the folder).
+- **Building.** Use **Tools > Conan > Build Workspace**, which appears only for this kind of
+  workspace. A package's workspace dependencies must be built before it: as editables, its
+  `find_package` finds their headers in their folders and their libraries in their build
+  folders, so until they're built it can't even configure (`Library '...' not found in
+  package`). Visual Studio can't do that itself: **Build > Build All** builds only the package
+  that holds the startup item, and Visual Studio keeps a package's failed configure until the
+  folder is reloaded. See [Build Workspace](#build-workspace).
 - **Results.** The status's `kind` is `workspacePerPackage`, and `configurePresets` lists the
   configurations of all the packages, each name once. There's no `cmakeUsage`: each package has
   its own.
+
+#### Build Workspace
+
+**Tools > Conan > Build Workspace** (`Conan.BuildWorkspace`) builds every package, dependencies
+first, outside Visual Studio's own build:
+
+1. If the dependencies are out of date, it installs them first, as **Install Dependencies**
+   would.
+2. It builds the configuration selected in Visual Studio's toolbar (a `conan-*` configure
+   preset). If there is only one, it builds that one.
+3. It builds the packages in the order VsConan installed them, which is Conan's dependency
+   order, and the order of `"sourceDirectory"`. For each package, from the package folder, it
+   runs Conan's `conanbuild.bat` (which sets up the compiler), then `cmake --preset <configure
+   preset>` if the package has no build files yet, then `cmake --build --preset <build preset>`.
+   It uses the CMake and Ninja that come with Visual Studio, and the same presets and build
+   folders as Visual Studio, so Visual Studio's own builds afterwards are incremental.
+4. It stops at the first package that fails, since the packages after it may need it. The
+   output is in the **Conan** output pane, one `========== Building <package> ==========`
+   section per package.
+5. If it had to configure any package, it pauses CMake in Visual Studio during the build, and
+   resumes it after. Visual Studio then reloads every package and replaces the configure
+   errors from before the dependencies were built.
+
+Once every package has been built, Visual Studio's own builds work for the package you're
+editing. Run Build Workspace again after changing a package that others use, so that they are
+rebuilt against it. After an install, the **Conan** pane says that packages need building, and
+while any package has no build files for the selected configuration, the status has a hint
+to run `Conan.BuildWorkspace`.
+
+Build Workspace is not offered for a workspace with a root `CMakeLists.txt`, or for a single
+conanfile: those are one CMake project, which **Build > Build All** builds in order. Run
+through automation on such a folder, it fails with a hint that says so.
 
 ## Automation
 
@@ -207,6 +239,7 @@ VsConan doesn't ship an MCP server itself; this section is the contract for writ
 | `Conan.ShowStatus` | `[/id:<token>]` | Reports the folder's status: selected profiles, whether the last install is up to date, whether CMake is paused, the `conan-*` configure presets, and `conan profile list`. Also prints it to the **Conan** output pane. |
 | `Conan.SelectProfiles` | `<host profile>... [/build:<profile>] [/id:<token>]` | Saves the profiles to install, checked against `conan profile list`. It doesn't install; run `Conan.InstallDependencies` next. |
 | `Conan.InstallDependencies` | `[/force] [/id:<token>]` | Runs the installs for the saved profiles and writes `CMakeUserPresets.json`. Visual Studio then configures. `/force` reinstalls even if nothing has changed. |
+| `Conan.BuildWorkspace` | `[/preset:<configure preset>] [/id:<token>]` | For a `workspacePerPackage` folder only: installs if out of date, then builds every package, dependencies first (see [Build Workspace](#build-workspace)). Without `/preset`, it builds the configuration selected in Visual Studio, or the only one. |
 
 Argument syntax:
 
@@ -215,8 +248,8 @@ Argument syntax:
 - **Any** argument switches the command to automation mode: no dialogs, and the outcome goes to
   the result file. To run `Conan.InstallDependencies` or `Conan.ShowStatus` with nothing else
   to say, pass `/id:<token>`.
-- Without arguments, `Conan.InstallDependencies` and `Conan.SelectProfiles` behave exactly like
-  the **Tools > Conan** menu items, dialogs included.
+- Without arguments, `Conan.InstallDependencies`, `Conan.SelectProfiles` and
+  `Conan.BuildWorkspace` behave exactly like the **Tools > Conan** menu items, dialogs included.
 
 The commands are only enabled while the open folder is one VsConan manages. That means a
 folder opened with **File > Open > Folder** whose root has a conanfile and a `CMakeLists.txt`, or a
@@ -265,13 +298,21 @@ starts, and again when it finishes:
     workspace, `conanws.py` or else `conanws.yml`), `workspacePackages` (a workspace's package
     folders, when Conan can list them), `usesCmakeLayout`, `hostProfiles`, `buildProfile`,
     `upToDate`, `installing` (an install is running, so CMake is paused until it finishes),
-    `cmakePaused`, `configurePresets`, `availableProfiles` and `cmakeUsage`.
+    `building` (`Conan.BuildWorkspace` is running), `cmakePaused`, `configurePresets`,
+    `availableProfiles` and `cmakeUsage`.
   - `Conan.InstallDependencies` gives an **install report**: `outcome` (`installed`, `upToDate`,
     `partiallyFailed`, `userPresetsNotOwned`, or `conanTooOld` for a workspace and a Conan older
     than 2.35), `profiles` (the ones Conan ran for),
     `configurePresets` and `cmakeUsage`. A failed profile also has `errorOutput`: the last
     lines of Conan's output, which is where Conan reports the error. The full log is in the
     **Conan** output pane.
+  - `Conan.BuildWorkspace` gives a **build report**: `configurePreset`, `install` (the install
+    report of the install it ran first, usually `upToDate`) and `packages`, in build order. Each
+    package has `folder` (relative to the workspace), `outcome` (`built`, `failed`, `notBuilt`
+    because an earlier package failed, or `noConfiguration` because the package has no such
+    configure preset) and `configured` (it had no build files, so CMake's configure step ran
+    first). A failed package also has `exitCode` and `errorOutput`, the last lines of its output.
+    If a package fails, `state` is `failed`, and the build report is still in `result`.
 - `cmakeUsage`, in both kinds of result, gives the `findPackages` names and link `targets` of
   each selected host profile's direct dependencies, as CMakeDeps lists them:
   - These are the names the recipes define, which often differ from the package names.
@@ -281,7 +322,7 @@ starts, and again when it finishes:
     that install's presets.
   - The names can differ between profiles when the conanfile's requirements depend on settings.
   - If `upToDate` is false, the names may not match the conanfile yet.
-- Both kinds of result can have `hints`: a list of next steps, written for the caller and naming
+- All these results can have `hints`: a list of next steps, written for the caller and naming
   VsConan's commands. For example, a hint might say to run `Conan.SelectProfiles` because none
   are selected, or that the conanfile needs `cmake_layout`. Some say to ask the user first, for
   example before deleting a hand-written `CMakeUserPresets.json`. `hints` is left out when there's
@@ -289,8 +330,10 @@ starts, and again when it finishes:
   itself.
 
 Each command also writes a one-line summary to the **Conan** output pane. Automated commands
-don't bring the pane forward. `Conan.InstallDependencies` waits for an install that's already
-running (for example, one started because the conanfile changed) and then runs.
+don't bring the pane forward. `Conan.InstallDependencies` and `Conan.BuildWorkspace` wait for an
+install or build that's already running (for example, an install started because the conanfile
+changed) and then run. An install that's triggered by a change during a workspace build waits
+until the build finishes.
 
 ### Unattended Visual Studio
 
@@ -335,6 +378,7 @@ function Invoke-Conan($command, $arguments) {
 Invoke-Conan 'Conan.ShowStatus' ''
 Invoke-Conan 'Conan.SelectProfiles' 'default debug /build:default'
 Invoke-Conan 'Conan.InstallDependencies' ''
+Invoke-Conan 'Conan.BuildWorkspace' '/preset:conan-default-release'   # workspacePerPackage only
 ```
 
 `GetActiveObject` returns whichever instance of that Visual Studio version registered first. To

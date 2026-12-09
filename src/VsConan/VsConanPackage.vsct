@@ -42,6 +42,17 @@
           <CanonicalName>.Conan.InstallDependencies</CanonicalName>
         </Strings>
       </Button>
+      <!-- Shown only for a workspace whose packages are separate CMake projects (kind workspacePerPackage). -->
+      <Button guid="guidVsConanCmdSet" id="BuildWorkspaceCommandId" priority="0x0150" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ConanMenuGroup" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <CommandFlag>AllowParams</CommandFlag>
+        <Strings>
+          <ButtonText>Build Workspace</ButtonText>
+          <CanonicalName>.Conan.BuildWorkspace</CanonicalName>
+        </Strings>
+      </Button>
       <Button guid="guidVsConanCmdSet" id="SelectProfilesCommandId" priority="0x0200" type="Button">
         <Parent guid="guidVsConanCmdSet" id="ConanMenuGroup" />
         <CommandFlag>DynamicVisibility</CommandFlag>
@@ -74,6 +85,7 @@
       <IDSymbol name="InstallDependenciesCommandId" value="0x0100" />
       <IDSymbol name="SelectProfilesCommandId" value="0x0101" />
       <IDSymbol name="ShowStatusCommandId" value="0x0102" />
+      <IDSymbol name="BuildWorkspaceCommandId" value="0x0103" />
     </GuidSymbol>
   </Symbols>
 

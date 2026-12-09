@@ -29,13 +29,14 @@ doesn't apply. For a workspace, also read [Conan workspaces](#conan-workspaces).
 
 ## How to run VsConan's commands
 
-VsConan has three Visual Studio commands, and they report through result files:
+VsConan has four Visual Studio commands, and they report through result files:
 
 | Command | Arguments | Does |
 | --- | --- | --- |
 | `Conan.ShowStatus` | | Reports the selected profiles, the available ones, whether the install is up to date or running, whether CMake is paused, and the `conan-*` presets. |
 | `Conan.SelectProfiles` | `<host profile>... [/build:<profile>]` | Saves the profiles to install for. Doesn't install. |
 | `Conan.InstallDependencies` | `[/force]` | Installs for the selected profiles and waits for any install already running. Visual Studio then configures. |
+| `Conan.BuildWorkspace` | `[/preset:<configure preset>]` | Only when `kind` is `workspacePerPackage`: installs if out of date, then builds every package, dependencies first. Without `/preset`, builds the configuration selected in Visual Studio, or the only one. |
 
 Pick the first of these ways to run them that you have:
 
@@ -49,6 +50,7 @@ Pick the first of these ways to run them that you have:
    .\scripts\Invoke-VsConan.ps1 ShowStatus -Folder <project folder>
    .\scripts\Invoke-VsConan.ps1 SelectProfiles -HostProfiles default,debug -BuildProfile default -Folder <project folder>
    .\scripts\Invoke-VsConan.ps1 InstallDependencies [-Force] -Folder <project folder>
+   .\scripts\Invoke-VsConan.ps1 BuildWorkspace [-Preset <configure preset>] -Folder <project folder>
    ```
 
    The script finds the Visual Studio that has the folder open, runs the command and prints the
@@ -63,15 +65,20 @@ A result has `state` (`succeeded` or `failed`), `error` when it failed, and `res
 
 - **Status** (`ShowStatus`, `SelectProfiles`): `kind` (`conanfile`, `workspace` or `workspacePerPackage`),
   `conanfile`, `workspacePackages` (a workspace's package folders), `hostProfiles`,
-  `buildProfile`, `availableProfiles`, `upToDate`, `installing`, `cmakePaused`,
+  `buildProfile`, `availableProfiles`, `upToDate`, `installing`, `building`, `cmakePaused`,
   `usesCmakeLayout` and `configurePresets`.
 - **Install report** (`InstallDependencies`): `outcome` is `installed`, `upToDate`,
   `partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`. It also has `profiles` (the ones
   Conan ran for) and `configurePresets`. Each profile has `succeeded`, plus `errorOutput` (the end of Conan's
   output) when it failed.
+- **Build report** (`BuildWorkspace`): `configurePreset`, `install` (the install report of the
+  install it ran first) and `packages` in build order, each with `folder`, `outcome` (`built`,
+  `failed`, `notBuilt` after an earlier failure, or `noConfiguration`) and `configured`. A failed
+  package has `exitCode` and `errorOutput` (the end of its build output); `state` is then
+  `failed`, and the report is still in `result`.
 - **`cmakeUsage`**, in either: for each selected host profile, the `findPackages` names and link
   `targets` of its direct dependencies, from its last successful install.
-- **`hints`**, in either: what to do next. Follow them. When a hint says to ask the user, ask
+- **`hints`**, in any of them: what to do next. Follow them. When a hint says to ask the user, ask
   before doing it, because it's about the user's own files or settings.
 
 ## Adding or changing a dependency
@@ -155,11 +162,13 @@ except:
 - **Each package** gets its own `CMakeUserPresets.json`, and Visual Studio loads each package
   with a `CMakeLists.txt` as a separate CMake project, from `"sourceDirectory"` in
   `.vs/CMakeWorkspaceSettings.json`, which VsConan writes in dependency order.
-- **Build a package's workspace dependencies before the package**, in that order: its
-  `find_package` finds their libraries in their build folders. Visual Studio's Build All builds
-  only the package that holds the startup item. Until a dependency is built, configuring a
-  package that uses it fails with `Library '...' not found in package`: build the dependency,
-  then reconfigure the package.
+- **Build with `Conan.BuildWorkspace`**, not Visual Studio's Build All. A package's
+  `find_package` finds its workspace dependencies' libraries in their build folders, so they must
+  be built first, and until they are, the package fails to configure with `Library '...' not
+  found in package`. Build All builds only the package that holds the startup item.
+  `BuildWorkspace` builds every package in dependency order, configuring any that need it, and
+  Visual Studio then reloads them, which clears those configure errors. Run it again after
+  changing a package that others use. To fix a failed package, read its `errorOutput`.
 - **Don't add a root `CMakeLists.txt`** unless the user asks for one: it turns the workspace into
   one CMake project.
 - **There's no `cmakeUsage`.** Read each package's `CMakeLists.txt` for how it uses its
