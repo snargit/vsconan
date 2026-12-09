@@ -43,10 +43,14 @@ was deleted), VsConan resumes CMake for it on the next open.
    ```
 
    Output goes to the **Conan** pane of the Output window.
-4. Each install writes that profile's `CMakePresets.json`. When all profiles are done, VsConan
-   writes a single `CMakeUserPresets.json` that includes them. Visual Studio reads that file, so
-   each profile appears as a `conan-<profile>-<build type>` configuration. Visual Studio then
-   runs the configure and build.
+4. Each install writes that profile's `CMakePresets.json`. VsConan rewrites its `toolchainFile`
+   as `${sourceDir}/.../conan_toolchain.cmake`. Since Conan 2.3 that path is relative to the build
+   folder, and CMake caches it as written. Visual Studio then reports "The toolchain file has
+   changed" and offers to delete the cache on every reconfigure, and CMake before 4.5 warns that
+   `CMAKE_TOOLCHAIN_FILE` was unused. When all profiles are done, VsConan writes a single
+   `CMakeUserPresets.json` that includes them. Visual Studio reads that file, so each profile
+   appears as a `conan-<profile>-<build type>` configuration. Visual Studio then runs the
+   configure and build.
 5. After a folder's first successful install, an info bar offers **Switch to CMake Targets View**.
    This view lists the project's CMake targets in Solution Explorer, which suits a CMake project
    better than the default Folder View. The link runs the CMake package's own view-switch

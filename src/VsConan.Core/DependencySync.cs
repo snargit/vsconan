@@ -193,6 +193,11 @@ public sealed class DependencySync
                 .Select(r => r.PresetsFile!)
                 .ToList();
 
+            foreach (var file in presets)
+            {
+                ConanPresetsFile.AnchorToolchainFiles(file, directory);
+            }
+
             var allSucceeded = results.All(r => r.Succeeded);
             if (!allSucceeded)
             {

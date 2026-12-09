@@ -180,6 +180,55 @@ public class UserPresetsFileTests
     }
 }
 
+public class ConanPresetsFileTests
+{
+    [Fact]
+    public void AnchorToolchainFiles_RewritesConansRelativePathUnderSourceDir()
+    {
+        using var dir = new TempDirectory();
+        var binaryDir = Path.Combine(dir.Path, "build", "Release");
+        var presets = dir.Write(Path.Combine("build", "Release", "generators", "CMakePresets.json"),
+            new Newtonsoft.Json.Linq.JObject
+            {
+                ["version"] = 3,
+                ["configurePresets"] = new Newtonsoft.Json.Linq.JArray
+                {
+                    new Newtonsoft.Json.Linq.JObject
+                    {
+                        ["name"] = "conan-release",
+                        ["toolchainFile"] = "generators\\conan_toolchain.cmake",
+                        ["binaryDir"] = binaryDir,
+                    },
+                },
+            }.ToString());
+
+        Assert.True(ConanPresetsFile.AnchorToolchainFiles(presets, dir.Path));
+        var text = File.ReadAllText(presets);
+        Assert.Contains("\"toolchainFile\": \"${sourceDir}/build/Release/generators/conan_toolchain.cmake\"", text);
+        Assert.Contains("\n    \"configurePresets\"", text);
+
+        // Already anchored: nothing to do.
+        Assert.False(ConanPresetsFile.AnchorToolchainFiles(presets, dir.Path));
+    }
+
+    [Fact]
+    public void AnchorToolchainFile_LeavesPathsItCannotAnchorAlone()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "proj");
+        var outside = Path.Combine(Path.GetTempPath(), "elsewhere", "conan_toolchain.cmake");
+
+        Assert.Equal("${sourceDir}/build/generators/conan_toolchain.cmake",
+            ConanPresetsFile.AnchorToolchainFile(Path.Combine(root, "build", "generators", "conan_toolchain.cmake"), null, root));
+        Assert.Equal("${sourceDir}/build/generators/conan_toolchain.cmake",
+            ConanPresetsFile.AnchorToolchainFile("generators/conan_toolchain.cmake", "build", root));
+        Assert.Null(ConanPresetsFile.AnchorToolchainFile(outside, null, root));
+        Assert.Null(ConanPresetsFile.AnchorToolchainFile("${sourceDir}/build/conan_toolchain.cmake", null, root));
+        Assert.Null(ConanPresetsFile.AnchorToolchainFile("generators/conan_toolchain.cmake", "${sourceDir}/build", root));
+        Assert.Null(ConanPresetsFile.AnchorToolchainFile("generators/conan_toolchain.cmake", null, root));
+        Assert.Null(ConanPresetsFile.AnchorToolchainFile(null, "build", root));
+    }
+}
+
 public class InstallFingerprintTests
 {
     private static ResolvedConanInputs Inputs(string home = "/conan-home", params string[] profiles) =>

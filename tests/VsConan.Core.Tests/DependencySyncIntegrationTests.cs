@@ -52,6 +52,7 @@ public class DependencySyncIntegrationTests
         Assert.Single(includes);
         Assert.Contains(Path.Combine("build", "default"), includes[0]);
         Assert.True(File.Exists(includes[0]));
+        Assert.Contains("\"toolchainFile\": \"${sourceDir}/build/default/", File.ReadAllText(includes[0]));
         Assert.True(await DependencySync.IsUpToDateAsync(project, settings, new ConanCli("conan", dir.Path), CancellationToken.None));
     }
 
