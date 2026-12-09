@@ -115,6 +115,102 @@ public class WorkspaceBuildTests
         Assert.StartsWith("liba failed to build", Assert.Single(report.Hints!));
     }
 
+    private const string Msvc1436 = @"C:\VS\2022\VC\Tools\MSVC\14.36.32532\bin\HostX64\x64\cl.exe";
+
+    private const string Msvc1444 = @"C:\VS\2022\VC\Tools\MSVC\14.44.35207\bin\Hostx64\x64\cl.exe";
+
+    [Fact]
+    public void ConfiguredCompilers_AreTheFullPathsInTheCache()
+    {
+        using var dir = new TempDirectory();
+        Assert.Empty(WorkspaceBuild.ConfiguredCompilers(dir.Path));
+
+        dir.Write("CMakeCache.txt", $"""
+            # This is the CMakeCache file.
+            CMAKE_C_COMPILER:STRING={Msvc1436.Replace('\\', '/')}
+            CMAKE_CXX_COMPILER:STRING={Msvc1436.Replace('\\', '/')}
+            CMAKE_GENERATOR:INTERNAL=Ninja
+            """);
+        Assert.Equal(new[] { Msvc1436.Replace('\\', '/') }, WorkspaceBuild.ConfiguredCompilers(dir.Path));
+
+        // Not found on PATH yet: nothing to compare.
+        dir.Write("CMakeCache.txt", "CMAKE_CXX_COMPILER:STRING=cl\nCMAKE_GENERATOR:INTERNAL=Ninja\n");
+        Assert.Empty(WorkspaceBuild.ConfiguredCompilers(dir.Path));
+
+        // A Visual Studio generator takes the compiler from the toolset, not PATH.
+        dir.Write("CMakeCache.txt", $"CMAKE_CXX_COMPILER:FILEPATH={Msvc1436}\nCMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n");
+        Assert.Empty(WorkspaceBuild.ConfiguredCompilers(dir.Path));
+    }
+
+    [Fact]
+    public void ConfiguredCompilers_AreThoseCMakeDetected()
+    {
+        // With a toolset that names the version (v143,version=14.44), Visual Studio leaves the presets'
+        // "cl" in the cache, and only the detected compiler says which one it is.
+        using var dir = new TempDirectory();
+        dir.Write("CMakeCache.txt", """
+            CMAKE_CACHE_MAJOR_VERSION:INTERNAL=3
+            CMAKE_CACHE_MINOR_VERSION:INTERNAL=31
+            CMAKE_CACHE_PATCH_VERSION:INTERNAL=6
+            CMAKE_CXX_COMPILER:STRING=cl
+            CMAKE_GENERATOR:INTERNAL=Ninja
+            """);
+        dir.Write(Path.Combine("CMakeFiles", "3.31.6-msvc6", "CMakeCXXCompiler.cmake"), $"""
+            set(CMAKE_CXX_COMPILER "{Msvc1436.Replace('\\', '/')}")
+            set(CMAKE_CXX_COMPILER_ARG1 "")
+            """);
+        dir.Write(Path.Combine("CMakeFiles", "3.30.1", "CMakeCXXCompiler.cmake"), $"""set(CMAKE_CXX_COMPILER "{Msvc1444}")""");
+
+        Assert.Equal(new[] { Msvc1436.Replace('\\', '/') }, WorkspaceBuild.ConfiguredCompilers(dir.Path));
+    }
+
+    [Theory]
+    [InlineData(Msvc1444, "compiler.version=194 and compiler.update=4")]
+    [InlineData(Msvc1436, "compiler.version=193 and compiler.update=6")]
+    [InlineData(@"C:\VS\18\VC\Tools\MSVC\14.52.37025\bin\Hostx64\x64\cl.exe", "compiler.version=195 and compiler.update=2")]
+    [InlineData(@"C:\LLVM\bin\clang-cl.exe", null)]
+    public void ProfileSettingsFor_NamesTheExactMsvcVersion(string compiler, string? expected)
+    {
+        Assert.Equal(expected, WorkspaceBuild.ProfileSettingsFor(compiler));
+    }
+
+    [Fact]
+    public async Task RunAsync_StopsAtAPackageConfiguredWithAnotherCompiler()
+    {
+        using var dir = new TempDirectory();
+        var project = WorkspacePackagesFixture.Create(dir);
+        new VsConanState { PackagePresets = new List<string> { "liba", "app" } }.Save(dir.Path);
+        var liba = Path.Combine(dir.Path, "liba");
+        WritePresets(liba, withBuildPreset: true);
+        WritePresets(Path.Combine(dir.Path, "app"), withBuildPreset: true);
+        dir.Write(Path.Combine("liba", "build", "default", "Release", "CMakeCache.txt"), $"CMAKE_CXX_COMPILER:STRING={Msvc1436}\nCMAKE_GENERATOR:INTERNAL=Ninja\n");
+        var lookups = new List<string>();
+        var build = new WorkspaceBuild(null, null)
+        {
+            FindCompilerAsync = (_, name, _) =>
+            {
+                lookups.Add(name);
+                return Task.FromResult<string?>(Msvc1444);
+            },
+        };
+        var output = new List<string>();
+
+        var result = await build.RunAsync(project, "conan-default-release", output.Add, CancellationToken.None);
+
+        Assert.Equal(new[] { PackageBuildOutcome.CompilerMismatch, PackageBuildOutcome.NotBuilt }, result.Packages.Select(p => p.Outcome));
+        Assert.Equal(Msvc1436, result.Packages[0].ConfiguredCompiler);
+        Assert.Equal(Msvc1444, result.Packages[0].BuildCompiler);
+        Assert.Equal(new[] { "cl.exe" }, lookups);
+        Assert.Contains(output, l => l.Contains("compiler.update=4"));
+
+        var report = BuildReport.Create(project, new InstallReport(), result);
+        Assert.Equal("compilerMismatch", report.Packages[0].Outcome);
+        Assert.Equal(Msvc1444, report.Packages[0].BuildCompiler);
+        var hint = Assert.Single(report.Hints!);
+        Assert.Contains("compiler.version=194 and compiler.update=4", hint);
+        Assert.Contains(Path.Combine(liba, "build", "default", "Release"), hint);
+    }
+
     [Fact]
     public void Parse_ReadsTheConfigurePreset()
     {

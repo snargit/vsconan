@@ -325,11 +325,14 @@ public sealed class BuildReport
                         PackageBuildOutcome.Built => "built",
                         PackageBuildOutcome.Failed => "failed",
                         PackageBuildOutcome.NotBuilt => "notBuilt",
+                        PackageBuildOutcome.CompilerMismatch => "compilerMismatch",
                         _ => "noConfiguration",
                     },
                     Configured = p.Configured,
                     ExitCode = p.Outcome == PackageBuildOutcome.Failed ? p.ExitCode : null,
                     ErrorOutput = p.ErrorOutput,
+                    ConfiguredCompiler = p.ConfiguredCompiler,
+                    BuildCompiler = p.BuildCompiler,
                 })
                 .ToList(),
         };
@@ -338,6 +341,15 @@ public sealed class BuildReport
         if (report.Packages.FirstOrDefault(p => p.Outcome == "failed") is { } failed)
         {
             hints.Add(CallerHints.PackageBuildFailed(failed.Folder));
+        }
+
+        if (result.Packages.FirstOrDefault(p => p.Outcome == PackageBuildOutcome.CompilerMismatch) is { } mismatch)
+        {
+            hints.Add(CallerHints.CompilerMismatch(
+                UserPresetsFile.RelativePath(project.RootDirectory, mismatch.Folder),
+                mismatch.BinaryDirectory!,
+                mismatch.ConfiguredCompiler!,
+                mismatch.BuildCompiler!));
         }
 
         if (report.Packages.FirstOrDefault(p => p.Outcome == "noConfiguration") is { } missing)
@@ -355,7 +367,10 @@ public sealed class BuildReport
         [JsonProperty("folder")]
         public string Folder { get; set; } = string.Empty;
 
-        /// <summary>built, failed, notBuilt (an earlier package failed) or noConfiguration (no such configure preset).</summary>
+        /// <summary>
+        /// built, failed, notBuilt (an earlier package failed), noConfiguration (no such configure preset) or
+        /// compilerMismatch (Visual Studio configured it with a different compiler from Conan's).
+        /// </summary>
         [JsonProperty("outcome")]
         public string Outcome { get; set; } = string.Empty;
 
@@ -369,6 +384,14 @@ public sealed class BuildReport
         /// <summary>For a failed package, the end of the output, where CMake or the compiler reports the error.</summary>
         [JsonProperty("errorOutput", NullValueHandling = NullValueHandling.Ignore)]
         public string? ErrorOutput { get; set; }
+
+        /// <summary>For compilerMismatch, the compiler in the package's CMake cache.</summary>
+        [JsonProperty("configuredCompiler", NullValueHandling = NullValueHandling.Ignore)]
+        public string? ConfiguredCompiler { get; set; }
+
+        /// <summary>For compilerMismatch, the compiler Conan's build environment provides.</summary>
+        [JsonProperty("buildCompiler", NullValueHandling = NullValueHandling.Ignore)]
+        public string? BuildCompiler { get; set; }
     }
 }
 
@@ -558,6 +581,20 @@ public static class CallerHints
     public static string PackageBuildFailed(string package) =>
         $"{package} failed to build: errorOutput has the end of its output, and the Conan pane of the Output window has the full log. "
         + "The packages after it weren't built, since they may need it. Fix the cause, then run Conan.BuildWorkspace again.";
+
+    public static string CompilerMismatch(string package, string binaryDirectory, string configured, string build)
+    {
+        var settings = WorkspaceBuild.ProfileSettingsFor(build);
+        return $"{package} wasn't built: Visual Studio configured it with {configured} (configuredCompiler), but Conan's build environment uses {build} (buildCompiler), "
+            + "and building would make CMake discard the package's cache and reconfigure without Conan's toolchain. "
+            + "Several compiler versions are installed, and Visual Studio resolved the presets' toolset to a different one from Conan's. "
+            + (settings is null
+                ? "The fix is to make the Conan profile name the exact compiler version. "
+                : $"The fix is {settings} in the Conan profile, so that Conan names that exact version in the presets. ")
+            + "Ask the user before changing their Conan profile; changing it rebuilds the dependencies built from source. "
+            + $"Then run Conan.InstallDependencies, delete CMakeCache.txt in {binaryDirectory} so that Visual Studio configures it again, "
+            + "and run Conan.BuildWorkspace again.";
+    }
 
     public static string PackageHasNoConfiguration(string package, string configurePreset) =>
         $"{package} has no '{configurePreset}' configure preset, so it and the packages after it weren't built. "

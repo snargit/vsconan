@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -22,6 +23,12 @@ public enum PackageBuildOutcome
 
     /// <summary>The package's presets have no configure preset of that name, so it couldn't be built.</summary>
     NoConfiguration,
+
+    /// <summary>
+    /// Visual Studio configured the package with a different compiler from the one Conan's build
+    /// environment provides, so it wasn't built: CMake would discard the package's cache.
+    /// </summary>
+    CompilerMismatch,
 }
 
 /// <summary>One package's part in a <see cref="WorkspaceBuild"/>.</summary>
@@ -36,6 +43,14 @@ public sealed class PackageBuildResult
         ErrorOutput = errorOutput;
     }
 
+    public static PackageBuildResult CompilerMismatch(string folder, string binaryDirectory, string configuredCompiler, string buildCompiler) =>
+        new(folder, PackageBuildOutcome.CompilerMismatch)
+        {
+            BinaryDirectory = binaryDirectory,
+            ConfiguredCompiler = configuredCompiler,
+            BuildCompiler = buildCompiler,
+        };
+
     /// <summary>The package folder, as a full path.</summary>
     public string Folder { get; }
 
@@ -48,6 +63,15 @@ public sealed class PackageBuildResult
 
     /// <summary>For a failed package, the end of the output, where CMake or the compiler reports the error.</summary>
     public string? ErrorOutput { get; }
+
+    /// <summary>For a compiler mismatch, the package's build folder, which holds its CMake cache.</summary>
+    public string? BinaryDirectory { get; private set; }
+
+    /// <summary>For a compiler mismatch, the compiler in the package's CMake cache.</summary>
+    public string? ConfiguredCompiler { get; private set; }
+
+    /// <summary>For a compiler mismatch, the compiler Conan's build environment provides.</summary>
+    public string? BuildCompiler { get; private set; }
 }
 
 public sealed class WorkspaceBuildResult
@@ -112,7 +136,14 @@ public sealed class WorkspaceBuild
     {
         _cmakeDirectory = cmakeDirectory;
         _toolDirectories = (toolDirectories ?? Array.Empty<string?>()).Where(d => !string.IsNullOrEmpty(d)).Select(d => d!).ToList();
+        FindCompilerAsync = WhereAsync;
     }
+
+    /// <summary>
+    /// The full path that a compiler file name (such as cl.exe) resolves to in a package's build
+    /// environment, as CMake finds it on PATH; null if it isn't found. Tests replace it.
+    /// </summary>
+    internal Func<PackageConfiguration, string, CancellationToken, Task<string?>> FindCompilerAsync { get; set; }
 
     /// <summary>The packages with a CMakeLists.txt, in the order they build: dependencies first.</summary>
     public static IReadOnlyList<string> Packages(ConanProject project) =>
@@ -214,6 +245,7 @@ public sealed class WorkspaceBuild
         ConanProject project, string configurePreset, Action<string> onOutput, CancellationToken cancellationToken)
     {
         var results = new List<PackageBuildResult>();
+        var compilers = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var failed = false;
         foreach (var folder in Packages(project))
         {
@@ -229,6 +261,14 @@ public sealed class WorkspaceBuild
             {
                 onOutput($"{name} has no '{configurePreset}' configure preset, so it can't be built.");
                 results.Add(new PackageBuildResult(folder, PackageBuildOutcome.NoConfiguration));
+                failed = true;
+                continue;
+            }
+
+            if (await FindCompilerMismatchAsync(configuration, compilers, cancellationToken).ConfigureAwait(false) is { } mismatch)
+            {
+                onOutput(CompilerMismatchMessage(name, configurePreset, mismatch.Configured, mismatch.Build));
+                results.Add(PackageBuildResult.CompilerMismatch(folder, configuration.BinaryDirectory, mismatch.Configured, mismatch.Build));
                 failed = true;
                 continue;
             }
@@ -261,8 +301,239 @@ public sealed class WorkspaceBuild
         return new WorkspaceBuildResult(configurePreset, results);
     }
 
+    /// <summary>
+    /// The compiler the package was configured with and the one Conan's build environment would replace
+    /// it with, or null if it isn't configured or they match. When several MSVC versions are installed, Visual
+    /// Studio resolves the presets' toolset (such as v143) to one of them, and Conan's environment
+    /// (vcvars_ver=14.4) may pick another. The build would then find the other one as "cl", and CMake
+    /// would delete the cache and reconfigure without Conan's toolchain, failing at the first find_package.
+    /// </summary>
+    /// <param name="compilers">What each compiler resolves to in each build environment, so each is looked up once.</param>
+    private async Task<(string Configured, string Build)?> FindCompilerMismatchAsync(
+        PackageConfiguration configuration, Dictionary<string, string?> compilers, CancellationToken cancellationToken)
+    {
+        foreach (var configured in ConfiguredCompilers(configuration.BinaryDirectory))
+        {
+            var name = Path.GetFileName(configured);
+            var key = EnvironmentKey(configuration) + "|" + name;
+            if (!compilers.TryGetValue(key, out var build))
+            {
+                build = await FindCompilerAsync(configuration, name, cancellationToken).ConfigureAwait(false);
+                compilers[key] = build;
+            }
+
+            if (build is not null && !SamePath(configured, build))
+            {
+                return (configured, build);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The full paths of the C and C++ compilers the package in <paramref name="binaryDirectory"/> was
+    /// configured with; none if it has no CMake cache, or it's for a Visual Studio generator, which takes
+    /// its compiler from the toolset rather than PATH. Each is the compiler CMake detected (in
+    /// CMakeFiles/&lt;version&gt;/CMake&lt;language&gt;Compiler.cmake), which is what CMake compares the
+    /// compiler found on PATH with, or else the cache's entry if that's a full path. The cache's entry is
+    /// often just "cl", from the presets.
+    /// </summary>
+    internal static IReadOnlyList<string> ConfiguredCompilers(string binaryDirectory)
+    {
+        string[] lines;
+        try
+        {
+            lines = File.ReadAllLines(Path.Combine(binaryDirectory, "CMakeCache.txt"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Array.Empty<string>();
+        }
+
+        var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in lines)
+        {
+            var match = CacheEntry.Match(line);
+            if (match.Success && !entries.ContainsKey(match.Groups["name"].Value))
+            {
+                entries[match.Groups["name"].Value] = match.Groups["value"].Value.Trim();
+            }
+        }
+
+        if (entries.TryGetValue("CMAKE_GENERATOR", out var generator) && generator.StartsWith("Visual Studio", StringComparison.Ordinal))
+        {
+            return Array.Empty<string>();
+        }
+
+        var detected = DetectedCompilersDirectory(binaryDirectory, entries);
+        return new[] { "C", "CXX" }
+            .Select(language =>
+                (detected is null ? null : DetectedCompiler(Path.Combine(detected, $"CMake{language}Compiler.cmake"), language))
+                ?? (entries.TryGetValue($"CMAKE_{language}_COMPILER", out var value) ? value : string.Empty))
+            .Where(IsRooted)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// The CMakeFiles/&lt;version&gt; folder for the version of CMake that wrote the cache (such as
+    /// 3.31.6-msvc6 for 3.31.6), or null if there's none; the newest if there are several.
+    /// </summary>
+    private static string? DetectedCompilersDirectory(string binaryDirectory, Dictionary<string, string> entries)
+    {
+        if (!entries.TryGetValue("CMAKE_CACHE_MAJOR_VERSION", out var major)
+            || !entries.TryGetValue("CMAKE_CACHE_MINOR_VERSION", out var minor)
+            || !entries.TryGetValue("CMAKE_CACHE_PATCH_VERSION", out var patch))
+        {
+            return null;
+        }
+
+        var version = $"{major}.{minor}.{patch}";
+        try
+        {
+            return new DirectoryInfo(Path.Combine(binaryDirectory, "CMakeFiles"))
+                .EnumerateDirectories(version + "*")
+                .Where(d => d.Name == version || d.Name.StartsWith(version + "-", StringComparison.Ordinal))
+                .OrderByDescending(d => d.LastWriteTimeUtc)
+                .FirstOrDefault()?.FullName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The compiler set in a CMake&lt;language&gt;Compiler.cmake file, or null.</summary>
+    private static string? DetectedCompiler(string file, string language)
+    {
+        try
+        {
+            var prefix = $"set(CMAKE_{language}_COMPILER \"";
+            var line = File.ReadLines(file).FirstOrDefault(l => l.StartsWith(prefix, StringComparison.Ordinal));
+            return line?.Substring(prefix.Length).TrimEnd().TrimEnd(')').TrimEnd('"');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The Conan profile settings that make Visual Studio and Conan both use the MSVC whose compiler is
+    /// <paramref name="compilerPath"/> (Conan then names the exact version in the presets' toolset), or
+    /// null if it isn't an MSVC compiler. For example, MSVC 14.44 is compiler.version=194 with compiler.update=4.
+    /// </summary>
+    internal static string? ProfileSettingsFor(string compilerPath)
+    {
+        var match = MsvcVersion.Match(compilerPath);
+        return match.Success
+            ? $"compiler.version=19{match.Groups[1].Value} and compiler.update={match.Groups[2].Value}"
+            : null;
+    }
+
+    /// <summary>What the Conan pane says about a compiler mismatch.</summary>
+    internal static string CompilerMismatchMessage(string package, string configurePreset, string configured, string build)
+    {
+        var settings = ProfileSettingsFor(build);
+        return $"{package} was configured with {configured}, but Conan's build environment for {configurePreset} uses {build}, "
+            + "so VsConan didn't build it: CMake would discard the package's cache and reconfigure without Conan's toolchain. "
+            + "This happens when several compiler versions are installed and Visual Studio picks a different one from Conan. "
+            + (settings is null
+                ? "Make the Conan profile name the exact compiler version, "
+                : $"Set {settings} in the Conan profile so that both use the same one, ")
+            + "install the dependencies again, delete the package's CMake cache (Project > Delete Cache and Reconfigure), then build the workspace again.";
+    }
+
+    private static readonly Regex CacheEntry = new(@"^(?<name>[A-Za-z_][A-Za-z0-9_]*)(:[A-Z]+)?=(?<value>.*)$", RegexOptions.Compiled);
+
+    private static readonly Regex MsvcVersion = new(@"[\\/]MSVC[\\/]14\.(\d)(\d)\.\d+[\\/]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static bool IsRooted(string path)
+    {
+        try
+        {
+            return path.Length > 0 && Path.IsPathRooted(path);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool SamePath(string a, string b)
+    {
+        try
+        {
+            return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// Identifies a package's build environment. Conan writes its compiler part, conanvcvars.bat, the same
+    /// way for every package installed with one profile, so those packages share one lookup.
+    /// </summary>
+    private static string EnvironmentKey(PackageConfiguration configuration)
+    {
+        if (configuration.EnvironmentScript is null)
+        {
+            return string.Empty;
+        }
+
+        var vcvars = Path.Combine(Path.GetDirectoryName(configuration.EnvironmentScript)!, "conanvcvars.bat");
+        try
+        {
+            return File.Exists(vcvars) ? File.ReadAllText(vcvars) : configuration.EnvironmentScript;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return configuration.EnvironmentScript;
+        }
+    }
+
+    /// <summary>Runs "where" in the package's build environment: the first match is the one CMake finds.</summary>
+    private async Task<string?> WhereAsync(PackageConfiguration configuration, string compiler, CancellationToken cancellationToken)
+    {
+        var steps = EnvironmentSteps(configuration);
+        steps.Add($"where \"{compiler}\"");
+        var result = await ProcessRunner.RunCommandLineAsync(
+                "cmd.exe", $"/d /s /c \"{string.Join(" && ", steps)}\"", configuration.Folder, onOutput: null, cancellationToken, streamStandardOutput: false)
+            .ConfigureAwait(false);
+        if (result.ExitCode != 0)
+        {
+            return null;
+        }
+
+        return result.StandardOutput
+            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim())
+            .FirstOrDefault(IsRooted);
+    }
+
     /// <summary>The cmd.exe command line that sets up Conan's build environment, then configures (if asked) and builds.</summary>
     internal string CommandLine(PackageConfiguration configuration, bool configure)
+    {
+        var steps = EnvironmentSteps(configuration);
+        var cmake = string.IsNullOrEmpty(_cmakeDirectory) ? "cmake" : $"\"{Path.Combine(_cmakeDirectory, "cmake.exe")}\"";
+        if (configure)
+        {
+            steps.Add($"{cmake} --preset \"{configuration.ConfigurePreset}\"");
+        }
+
+        steps.Add(configuration.BuildPreset is null
+            ? $"{cmake} --build \"{configuration.BinaryDirectory}\""
+            : $"{cmake} --build --preset \"{configuration.BuildPreset}\"");
+
+        // /s: cmd strips just the outer quotes, leaving the quoted paths inside alone.
+        return $"/d /s /c \"{string.Join(" && ", steps)}\"";
+    }
+
+    /// <summary>The cmd.exe steps that put Visual Studio's tools on PATH, then set up Conan's build environment.</summary>
+    private List<string> EnvironmentSteps(PackageConfiguration configuration)
     {
         var steps = new List<string>();
         var path = new[] { _cmakeDirectory }.Concat(_toolDirectories).Where(d => !string.IsNullOrEmpty(d)).ToList();
@@ -277,17 +548,6 @@ public sealed class WorkspaceBuild
             steps.Add($"call \"{configuration.EnvironmentScript}\" >nul");
         }
 
-        var cmake = string.IsNullOrEmpty(_cmakeDirectory) ? "cmake" : $"\"{Path.Combine(_cmakeDirectory, "cmake.exe")}\"";
-        if (configure)
-        {
-            steps.Add($"{cmake} --preset \"{configuration.ConfigurePreset}\"");
-        }
-
-        steps.Add(configuration.BuildPreset is null
-            ? $"{cmake} --build \"{configuration.BinaryDirectory}\""
-            : $"{cmake} --build --preset \"{configuration.BuildPreset}\"");
-
-        // /s: cmd strips just the outer quotes, leaving the quoted paths inside alone.
-        return $"/d /s /c \"{string.Join(" && ", steps)}\"";
+        return steps;
     }
 }

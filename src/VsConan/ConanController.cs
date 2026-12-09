@@ -404,11 +404,14 @@ internal sealed class ConanController
         var report = BuildReport.Create(project, install, result);
         if (!result.Succeeded)
         {
-            var failed = report.Packages.First(p => p.Outcome is "failed" or "noConfiguration");
+            var failed = report.Packages.First(p => p.Outcome is "failed" or "noConfiguration" or "compilerMismatch");
             throw new AutomationException(
-                failed.Outcome == "failed"
-                    ? $"{failed.Folder} failed to build with {preset}; the result has its errorOutput."
-                    : $"{failed.Folder} has no {preset} configure preset.",
+                failed.Outcome switch
+                {
+                    "failed" => $"{failed.Folder} failed to build with {preset}; the result has its errorOutput.",
+                    "compilerMismatch" => $"{failed.Folder} was configured with a different compiler from Conan's build environment, so it wasn't built; see the hints.",
+                    _ => $"{failed.Folder} has no {preset} configure preset.",
+                },
                 report);
         }
 

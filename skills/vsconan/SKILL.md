@@ -6,7 +6,8 @@ description: >-
   conanws.yml), with the VsConan extension installed: adding, removing or upgrading Conan
   dependencies, changing conanfile options, conan.lock or conandata.yml, editing a workspace's
   packages, choosing Conan profiles, installing dependencies, or when Visual Studio's CMake is
-  paused, has no conan-* configurations, or configures without the Conan toolchain. Installs go
+  paused, has no conan-* configurations, configures without the Conan toolchain, or picks a
+  different MSVC version from Conan (compilerMismatch, compiler.update). Installs go
   through VsConan's commands instead of running conan install in a shell.
 license: MIT
 ---
@@ -73,9 +74,11 @@ A result has `state` (`succeeded` or `failed`), `error` when it failed, and `res
   output) when it failed.
 - **Build report** (`BuildWorkspace`): `configurePreset`, `install` (the install report of the
   install it ran first) and `packages` in build order, each with `folder`, `outcome` (`built`,
-  `failed`, `notBuilt` after an earlier failure, or `noConfiguration`) and `configured`. A failed
-  package has `exitCode` and `errorOutput` (the end of its build output); `state` is then
-  `failed`, and the report is still in `result`.
+  `failed`, `notBuilt` after an earlier failure, `noConfiguration`, or `compilerMismatch`) and
+  `configured`. A failed package has `exitCode` and `errorOutput` (the end of its build output);
+  `state` is then `failed`, and the report is still in `result`. A `compilerMismatch` package
+  has `configuredCompiler` and `buildCompiler`; see
+  [A workspace whose packages build separately](#a-workspace-whose-packages-build-separately).
 - **`cmakeUsage`**, in either: for each selected host profile, the `findPackages` names and link
   `targets` of its direct dependencies, from its last successful install.
 - **`hints`**, in any of them: what to do next. Follow them. When a hint says to ask the user, ask
@@ -125,6 +128,13 @@ VsConan needs these. If any are missing, the hints say so. Keep them when you ed
   (or `generate()`). Without CMakeToolchain there are no presets for Visual Studio.
 - **For MSVC, a `compiler.version` that matches an installed toolset** (194 for Visual Studio
   2022, 195 for Visual Studio 2026). Conan writes that toolset into the presets.
+- **When several MSVC versions of one toolset are installed, also `compiler.update`.** MSVC 14.AB is
+  `compiler.version=19A` with `compiler.update=B`, so 14.44 is 194 with update 4. Without it,
+  Visual Studio may configure with one version and Conan's build environment use another (see
+  `compilerMismatch` under
+  [A workspace whose packages build separately](#a-workspace-whose-packages-build-separately)).
+  With it, Conan names the exact version in the presets (`v143,version=14.44`), and both use it.
+  The profile is the user's: ask before changing it.
 
 ## Conan workspaces
 
@@ -169,6 +179,14 @@ except:
   `BuildWorkspace` builds every package in dependency order, configuring any that need it, and
   Visual Studio then reloads them, which clears those configure errors. Run it again after
   changing a package that others use. To fix a failed package, read its `errorOutput`.
+- **`compilerMismatch`** means Visual Studio configured the package with a different compiler
+  from Conan's build environment, which happens when several MSVC versions are installed and
+  the profile has no `compiler.update`. `BuildWorkspace` doesn't build it, because CMake would
+  discard the package's cache and lose Conan's toolchain. The hint names the profile settings
+  (such as `compiler.version=194` and `compiler.update=4` for MSVC 14.44). Ask the user before
+  changing their profile, since Conan then rebuilds the dependencies it built from source. Then
+  run `InstallDependencies`, delete `CMakeCache.txt` in the build folder the hint names, and run
+  `BuildWorkspace` again.
 - **Don't add a root `CMakeLists.txt`** unless the user asks for one: it turns the workspace into
   one CMake project.
 - **There's no `cmakeUsage`.** Read each package's `CMakeLists.txt` for how it uses its
@@ -209,6 +227,7 @@ Don't edit these by hand. VsConan rewrites them or relies on them:
 | A profile failed (`partiallyFailed`) | Read its `errorOutput`, fix the cause in the conanfile or profile, and install again. |
 | `Invalid setting` / `compiler.version` errors | The profile doesn't match an installed toolset or a valid setting. Fix the profile (ask the user if it's theirs), then install. |
 | `Could not run 'conan'` | Conan 2 isn't on the PATH Visual Studio started with. Tell the user. |
+| CMake prints *You have changed variables that require your cache to be deleted* (`CMAKE_CXX_COMPILER`), then fails at `find_package` | The `cl` found on PATH isn't the compiler the package was configured with, usually because several MSVC versions are installed. Don't run `cmake` or `cmake --build` for the package in your own shell, whose environment picks its own compiler. Build through Visual Studio, or with `Conan.BuildWorkspace` for `workspacePerPackage`, which checks for this first and reports `compilerMismatch`. To fix it, set `compiler.update` in the profile (ask the user), install again, and delete the package's `CMakeCache.txt`. |
 | `conanTooOld` | The folder is a Conan workspace, and the Conan on PATH is older than 2.35. Ask the user to upgrade Conan, then install again. |
 | No `conan-*` configurations after a successful install | Check the hints: usually the conanfile is missing `cmake_layout` or `CMakeToolchain`. For a workspace, `conanws.py` may define no `root_conanfile()`; for `workspacePerPackage`, a package's conanfile may lack them. |
 

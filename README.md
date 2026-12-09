@@ -213,6 +213,9 @@ first, outside Visual Studio's own build:
 4. It stops at the first package that fails, since the packages after it may need it. The
    output is in the **Conan** output pane, one `========== Building <package> ==========`
    section per package.
+   It also stops, before building, at a package that Visual Studio configured with a
+   different compiler from the one in Conan's build environment (see
+   [Several MSVC versions](#several-msvc-versions)).
 5. If it had to configure any package, it pauses CMake in Visual Studio during the build, and
    resumes it after. Visual Studio then reloads every package and replaces the configure
    errors from before the dependencies were built.
@@ -226,6 +229,28 @@ to run `Conan.BuildWorkspace`.
 Build Workspace is not offered for a workspace with a root `CMakeLists.txt`, or for a single
 conanfile: those are one CMake project, which **Build > Build All** builds in order. Run
 through automation on such a folder, it fails with a hint that says so.
+
+#### Several MSVC versions
+
+If several MSVC versions are installed, set `compiler.update` in your Conan profile as well as
+`compiler.version`. For example, MSVC 14.44 is `compiler.version=194` with
+`compiler.update=4`.
+
+Without `compiler.update`, Conan's presets name only the toolset family, such as `v143`.
+Visual Studio and Conan can then pick different versions of it: Visual Studio configures with
+the version it treats as that toolset's default, and Conan's build environment uses the
+newest. The packages are then built with a different compiler from their Conan dependencies.
+For Build Workspace, it's worse: its build finds the other compiler, and CMake discards the
+package's cache and reconfigures without Conan's toolchain, which fails at the first
+`find_package`.
+
+Build Workspace checks for this before it builds each package. If the compilers differ, it
+stops, and the **Conan** pane names both compilers and the profile settings to add. After
+changing the profile, run **Install Dependencies**, then **Project > Delete Cache and
+Reconfigure** for the package, and build the workspace again. With `compiler.update` set, Conan
+names the exact version in the presets, as `v143,version=14.44`, so Visual Studio uses that.
+Changing the profile changes the package IDs, so Conan rebuilds any dependencies it builds from
+source.
 
 ## Automation
 
@@ -311,9 +336,12 @@ starts, and again when it finishes:
   - `Conan.BuildWorkspace` gives a **build report**: `configurePreset`, `install` (the install
     report of the install it ran first, usually `upToDate`) and `packages`, in build order. Each
     package has `folder` (relative to the workspace), `outcome` (`built`, `failed`, `notBuilt`
-    because an earlier package failed, or `noConfiguration` because the package has no such
-    configure preset) and `configured` (it had no build files, so CMake's configure step ran
-    first). A failed package also has `exitCode` and `errorOutput`, the last lines of its output.
+    because an earlier package failed, `noConfiguration` because the package has no such
+    configure preset, or `compilerMismatch`) and `configured` (it had no build files, so CMake's
+    configure step ran first). A failed package also has `exitCode` and `errorOutput`, the last
+    lines of its output. A `compilerMismatch` package has `configuredCompiler` (in its CMake
+    cache) and `buildCompiler` (in Conan's build environment), and a hint names the profile
+    settings that fix it (see [Several MSVC versions](#several-msvc-versions)).
     If a package fails, `state` is `failed`, and the build report is still in `result`.
 - `cmakeUsage`, in both kinds of result, gives the `findPackages` names and link `targets` of
   each selected host profile's direct dependencies, as CMakeDeps lists them:
