@@ -33,13 +33,14 @@ namespace VsConan.Explorer;
 /// the Conan home. With no folder open, it runs in the user's profile folder. Members that are not
 /// async are for the UI thread.
 /// </summary>
-internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
+internal sealed partial class ConanExplorer : ObservableObject, IExplorerNodeOwner
 {
     private const string ConanExecutable = "conan";
 
     private readonly AsyncPackage _package;
     private readonly ConanOutputPane _output;
     private readonly ConanController _controller;
+    private readonly ConanCacheMeter _cacheMeter;
     private readonly Dictionary<string, ExplorerNode> _names = new(StringComparer.Ordinal);
     private readonly ExplorerNode _folderGroup;
     private readonly ExplorerNode _profilesGroup;
@@ -62,11 +63,12 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     private string? _statusText;
     private string? _errorText;
 
-    public ConanExplorer(AsyncPackage package, ConanOutputPane output, ConanController controller)
+    public ConanExplorer(AsyncPackage package, ConanOutputPane output, ConanController controller, ConanCacheMeter cacheMeter)
     {
         _package = package;
         _output = output;
         _controller = controller;
+        _cacheMeter = cacheMeter;
         _folderGroup = ExplorerNode.Group(this, "group:folder", "This Folder", KnownMonikers.FolderOpened);
         _profilesGroup = ExplorerNode.Group(this, "group:profiles", "Profiles", KnownMonikers.Settings);
         _remotesGroup = ExplorerNode.Group(this, "group:remotes", "Remotes", KnownMonikers.CloudGroup);
@@ -75,6 +77,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         Roots.Add(_remotesGroup);
         Roots.Add(_cacheGroup);
         _controller.CacheMayHaveChanged += () => _package.JoinableTaskFactory.RunAsync(RefreshIfStartedAsync).FileAndForget("VsConan/ExplorerRefresh");
+        _cacheMeter.Changed += OnCacheMeterChanged;
     }
 
     /// <summary>The groups: This Folder (for a Conan project only), Profiles and Local Cache.</summary>
@@ -118,7 +121,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     {
         if (_started) return;
         _started = true;
-        _package.JoinableTaskFactory.RunAsync(RefreshAsync).FileAndForget("VsConan/ExplorerRefresh");
+        _package.JoinableTaskFactory.RunAsync(() => RefreshAsync(cacheChanged: false)).FileAndForget("VsConan/ExplorerRefresh");
     }
 
     /// <summary>A folder opened (or null: it closed). Its .conanrc can select another Conan home.</summary>
@@ -131,14 +134,18 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     private async Task RefreshIfStartedAsync()
     {
         await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
-        if (_started) await RefreshAsync();
+        if (_started) await RefreshAsync(cacheChanged: false);
     }
 
     /// <summary>
     /// Reads the install graphs of the folder, the profiles and the cache again. Nodes for items that
     /// are still there keep their expanded state, and expanded nodes load their children again.
+    /// The Refresh command also records that the cache changed, because a Conan command in a terminal can change it.
     /// </summary>
-    public async Task RefreshAsync()
+    public Task RefreshAsync() => RefreshAsync(cacheChanged: true);
+
+    /// <param name="cacheChanged">True if the disk use of the cache is not current after the refresh.</param>
+    private async Task RefreshAsync(bool cacheChanged)
     {
         await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
         _refresh.Cancel();
@@ -155,9 +162,19 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
 
         try
         {
-            var (home, profiles, remotes, references) = await Task.Run(async () =>
+            var (home, storage, profiles, remotes, references) = await Task.Run(async () =>
             {
                 var conanHome = await cli.ConfigHomeAsync(cancellationToken).ConfigureAwait(false);
+                string? storageFolder;
+                try
+                {
+                    storageFolder = await cli.CacheStorageFolderAsync(conanHome, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    storageFolder = null;
+                }
+
                 IReadOnlyList<ExplorerNode> profileNodes;
                 try
                 {
@@ -181,12 +198,14 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
                     remoteNodes = new[] { ExplorerNode.Message(Describe(ex), KnownMonikers.StatusError) };
                 }
 
-                return (conanHome, profileNodes, remoteNodes, await cli.ListReferencesAsync(cancellationToken).ConfigureAwait(false));
+                return (conanHome, storageFolder, profileNodes, remoteNodes, await cli.ListReferencesAsync(cancellationToken).ConfigureAwait(false));
             }, cancellationToken);
 
             await _package.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
             ErrorText = null;
             HomeText = "Conan home: " + home;
+            _storage = storage;
+            if (cacheChanged && storage is not null) _cacheMeter.Invalidate(storage);
             if (!string.Equals(home, _home, StringComparison.OrdinalIgnoreCase))
             {
                 // Another Conan home: nothing in the cache, the profiles or the remotes applies.
@@ -607,7 +626,8 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         }
     }
 
-    private NodeDetails GroupDetails(ExplorerNode node)
+    /// <param name="measure">For Local Cache: true to start a measurement of the cache if the last one is old or not current.</param>
+    private NodeDetails GroupDetails(ExplorerNode node, bool measure = true)
     {
         var rows = new List<DetailRow>();
         if (node == _folderGroup && _folderInfo is { } info)
@@ -637,11 +657,15 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
             else
             {
                 rows.Add(PathRow("Conan home", _home));
+                if (_storage is not null) rows.Add(PathRow("Storage folder", _storage));
                 rows.Add(new DetailRow("References", _referenceCount.ToString(CultureInfo.CurrentCulture)));
             }
         }
 
-        return new NodeDetails(node.Label, "Group", new[] { new DetailSection(node.Label, rows) });
+        var section = new DetailSection(node.Label, rows);
+        return new NodeDetails(node.Label, "Group", node == _cacheGroup && _home is not null
+            ? new[] { section, DiskUseSection(measure) }
+            : new[] { section });
     }
 
     /// <summary>
@@ -921,19 +945,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     private static long FolderSize(string folder) =>
         new DirectoryInfo(folder).EnumerateFiles("*", SearchOption.AllDirectories).Sum(file => file.Length);
 
-    internal static string FormatSize(long bytes)
-    {
-        string[] units = { "bytes", "KB", "MB", "GB", "TB" };
-        double value = bytes;
-        var unit = 0;
-        while (value >= 1024 && unit < units.Length - 1)
-        {
-            value /= 1024;
-            unit++;
-        }
-
-        return unit == 0 ? $"{bytes} bytes" : value.ToString(value < 10 ? "0.0" : "0", CultureInfo.CurrentCulture) + " " + units[unit];
-    }
+    internal static string FormatSize(long bytes) => ConanCacheSizes.Format(bytes);
 
     private static string KindText(NodeKind kind) => kind switch
     {

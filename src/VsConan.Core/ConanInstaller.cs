@@ -1,22 +1,42 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace VsConan.Core;
 
+/// <summary>A CMakePresets.json that an install generated for a package of a workspace whose packages build separately.</summary>
+public sealed class PackagePresetsFile
+{
+    public PackagePresetsFile(string package, string file)
+    {
+        Package = package;
+        File = file;
+    }
+
+    /// <summary>The package folder, which is the CMake source folder of the presets.</summary>
+    public string Package { get; }
+
+    /// <summary>The full path of the CMakePresets.json. It can be outside <see cref="Package"/>.</summary>
+    public string File { get; }
+}
+
 public sealed class ProfileInstallResult
 {
     public ProfileInstallResult(
         string profile, int exitCode, string? presetsFile, string? errorOutput = null, CMakeUsage? cmakeUsage = null,
-        IReadOnlyList<string>? presetsFiles = null, InstallGraph? graph = null, ConanAuthFailure? authFailure = null)
+        IReadOnlyList<PackagePresetsFile>? packagePresets = null, InstallGraph? graph = null, ConanAuthFailure? authFailure = null)
     {
         Profile = profile;
         AuthFailure = authFailure;
         Graph = graph;
         ExitCode = exitCode;
         PresetsFile = presetsFile;
-        PresetsFiles = presetsFiles ?? (presetsFile is null ? Array.Empty<string>() : new[] { presetsFile });
+        PackagePresets = packagePresets ?? Array.Empty<PackagePresetsFile>();
+        PresetsFiles = packagePresets is not null
+            ? packagePresets.Select(presets => presets.File).ToList()
+            : presetsFile is null ? Array.Empty<string>() : new[] { presetsFile };
         ErrorOutput = errorOutput;
         CMakeUsage = cmakeUsage;
     }
@@ -30,9 +50,12 @@ public sealed class ProfileInstallResult
 
     /// <summary>
     /// Every CMakePresets.json Conan generated for this profile: <see cref="PresetsFile"/>, or for a
-    /// workspace whose packages build separately, one per package in the order they were installed.
+    /// workspace whose packages build separately, the files of <see cref="PackagePresets"/>.
     /// </summary>
     public IReadOnlyList<string> PresetsFiles { get; }
+
+    /// <summary>For a workspace whose packages build separately: each package and the presets that the install generated for it.</summary>
+    public IReadOnlyList<PackagePresetsFile> PackagePresets { get; }
 
     /// <summary>The end of Conan's output, where it reports the error, if the install failed.</summary>
     public string? ErrorOutput { get; }
@@ -68,7 +91,8 @@ public sealed class ConanInstaller
         ConanProject project,
         VsConanSettings settings,
         Action<string> onOutput,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? packageFolders = null)
     {
         var results = new List<ProfileInstallResult>();
 
@@ -87,6 +111,7 @@ public sealed class ConanInstaller
             var request = new ConanInstallRequest(project.RootDirectory, profile, settings.BuildProfile)
             {
                 Kind = project.Kind,
+                PackageFolders = packageFolders ?? Array.Empty<string>(),
             };
             results.Add(await _cli.InstallAsync(request, onOutput, cancellationToken).ConfigureAwait(false));
         }

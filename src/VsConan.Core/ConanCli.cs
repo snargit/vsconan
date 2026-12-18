@@ -231,6 +231,71 @@ public sealed class ConanCli
     public Task RemoveAsync(ConanCacheItem item, Action<string>? onOutput, CancellationToken cancellationToken) =>
         RunCapturingErrorsAsync(new[] { "remove", item.ToString(), "-c" }, onOutput, cancellationToken);
 
+    /// <summary>
+    /// The folder that holds the recipes, the packages and the database of the cache: the
+    /// configuration <c>core.cache:storage_path</c>, or the folder <c>p</c> in the Conan home.
+    /// </summary>
+    /// <param name="home">The Conan home, if it is known. If it is null and the configuration has no storage path, VsConan asks Conan for the home.</param>
+    public async Task<string> CacheStorageFolderAsync(string? home, CancellationToken cancellationToken)
+    {
+        var result = await RunCapturingErrorsAsync(
+            new[] { "config", "show", StoragePathConf, "--format=json" }, null, cancellationToken).ConfigureAwait(false);
+        if (ParseStoragePath(result.StandardOutput) is { } storage)
+        {
+            return Path.GetFullPath(Path.Combine(WorkingDirectory ?? Environment.CurrentDirectory, storage));
+        }
+
+        home ??= await ConfigHomeAsync(cancellationToken).ConfigureAwait(false);
+        return Path.Combine(home, "p");
+    }
+
+    internal const string StoragePathConf = "core.cache:storage_path";
+
+    /// <summary>Reads <c>conan config show core.cache:storage_path --format=json</c>. Null if the configuration has no storage path.</summary>
+    internal static string? ParseStoragePath(string json)
+    {
+        try
+        {
+            return JObject.Parse(json)[StoragePathConf] is JValue { Value: string path } && path.Trim().Length > 0 ? path.Trim() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Removes parts of all the recipes and packages in the cache (<c>conan cache clean</c>). Conan's log
+    /// goes to <paramref name="onOutput"/>.
+    /// </summary>
+    /// <exception cref="ArgumentException">No part is selected.</exception>
+    public Task CleanCacheAsync(ConanCacheCleanParts parts, Action<string>? onOutput, CancellationToken cancellationToken) =>
+        RunCapturingErrorsAsync(ConanCacheClean.Arguments(parts), onOutput, cancellationToken);
+
+    /// <summary>
+    /// The recipes and binaries that no install used in the time limit, from two dry runs of
+    /// <c>conan remove --lru</c>. The dry runs do not remove anything. The binaries of each recipe
+    /// revision come from <c>conan list "*#*:*#*"</c>.
+    /// </summary>
+    /// <param name="graphs">The install graphs of the open folder. Their packages are kept.</param>
+    public async Task<IReadOnlyList<ConanUnusedItem>> FindUnusedAsync(
+        ConanLruAge age, IEnumerable<InstallGraph> graphs, CancellationToken cancellationToken)
+    {
+        // Conan asks for a confirmation for each item, also in a dry run, and the prompt fails in
+        // non-interactive mode. -c answers yes, but --dry-run removes nothing.
+        var lru = "--lru=" + age.Argument;
+        var recipes = await RunCapturingErrorsAsync(
+            new[] { "remove", "*", lru, "--dry-run", "-c", "--format=json" }, null, cancellationToken).ConfigureAwait(false);
+        var binaries = await RunCapturingErrorsAsync(
+            new[] { "remove", "*:*", lru, "--dry-run", "-c", "--format=json" }, null, cancellationToken).ConfigureAwait(false);
+        var all = await ListAsync("*#*:*#*", cancellationToken).ConfigureAwait(false);
+        return ConanUnusedPackages.Find(recipes.StandardOutput, binaries.StandardOutput, all, graphs);
+    }
+
+    /// <summary>Removes the items in a package list file from the local cache (<c>conan remove --list -c</c>).</summary>
+    public Task RemoveListAsync(string packageListFile, Action<string>? onOutput, CancellationToken cancellationToken) =>
+        RunCapturingErrorsAsync(new[] { "remove", "--list", packageListFile, "-c" }, onOutput, cancellationToken);
+
     private async Task<string> ListAsync(string pattern, CancellationToken cancellationToken)
     {
         var result = await RunCapturingErrorsAsync(new[] { "list", pattern, "--format=json" }, null, cancellationToken).ConfigureAwait(false);
@@ -298,16 +363,35 @@ public sealed class ConanCli
     /// Runs the install. Conan's log goes to <paramref name="onOutput"/>; the JSON graph is parsed.
     /// A failed install's result carries the end of the log, where Conan reports the error; a
     /// successful one the find_package() names and targets CMakeDeps listed. For a workspace whose
-    /// packages build separately, the presets come from the log, and there is no CMake usage
-    /// because each package has its own.
+    /// packages build separately, the presets come from the file that Conan writes in each package
+    /// folder (<see cref="PackagePresetsList"/>), and there is no CMake usage because each package
+    /// has its own.
     /// </summary>
     public async Task<ProfileInstallResult> InstallAsync(
         ConanInstallRequest request, Action<string> onOutput, CancellationToken cancellationToken)
     {
+        var packages = request.PackageFolders;
+        if (request.Kind == ConanProjectKind.WorkspacePackages)
+        {
+            if (packages.Count == 0)
+            {
+                try
+                {
+                    packages = await WorkspacePackageFoldersAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The install reports the problem with the workspace.
+                }
+            }
+
+            PackagePresetsList.Prepare(packages, request.HostProfile);
+        }
+
         var tail = new OutputTail();
         var auth = new ConanAuthFailure.Detector();
         var usage = new CMakeUsageCollector();
-        var generatorsFolders = new List<string>();
+        var generated = new List<string>();
         var result = await ProcessRunner.RunAsync(
             Executable, NonInteractive(request.BuildArguments()), request.ProjectDirectory,
             line =>
@@ -315,11 +399,11 @@ public sealed class ConanCli
                 tail.Add(line);
                 auth.Add(line);
                 usage.Add(line);
-                if (ParseGeneratorsFolderLine(line) is { } folder)
+                if (request.Kind == ConanProjectKind.WorkspacePackages && ParseGeneratedFileLine(line) is { } file)
                 {
-                    lock (generatorsFolders)
+                    lock (generated)
                     {
-                        generatorsFolders.Add(folder);
+                        generated.Add(file);
                     }
                 }
 
@@ -336,11 +420,11 @@ public sealed class ConanCli
 
         if (request.Kind == ConanProjectKind.WorkspacePackages)
         {
-            var presetsFiles = generatorsFolders
-                .Select(folder => Path.Combine(folder, "CMakePresets.json"))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
+            var packagePresets = InstallOrder(packages, request.HostProfile, generated)
+                .SelectMany(package => PackagePresetsList.Read(package, request.HostProfile)
+                    .Select(file => new PackagePresetsFile(package, file)))
                 .ToList();
-            return new ProfileInstallResult(request.HostProfile, result.ExitCode, null, presetsFiles: presetsFiles);
+            return new ProfileInstallResult(request.HostProfile, result.ExitCode, null, packagePresets: packagePresets);
         }
 
         string? presetsFile = null;
@@ -398,13 +482,47 @@ public sealed class ConanCli
     }
 
     /// <summary>
-    /// Reads "Generators folder: &lt;path&gt;", which Conan logs as each install generates. In the log of
-    /// <c>conan workspace install</c> there is one for each package, in the order they install. Conan
-    /// 2.35 logs it unscoped; a "conanfile.py (pkg/1.0): " scope before it is accepted too.
+    /// The packages in the order that the install generated their presets, which is the dependency
+    /// order. Conan logs "CMakeToolchain generated: &lt;file&gt;" when it writes the file of
+    /// <see cref="PackagePresetsList"/> for a package. The packages that have no such line come last,
+    /// in the order of <paramref name="packages"/>.
     /// </summary>
-    internal static string? ParseGeneratorsFolderLine(string line)
+    internal static IReadOnlyList<string> InstallOrder(IReadOnlyList<string> packages, string hostProfile, IReadOnlyList<string> generatedFiles)
     {
-        const string prefix = "Generators folder:";
+        static string Normal(string path)
+        {
+            try
+            {
+                return Path.GetFullPath(path);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                return path;
+            }
+        }
+
+        var generated = generatedFiles.Select(Normal).ToList();
+        return packages
+            .Select((package, index) =>
+            {
+                var file = Normal(PackagePresetsList.GetPath(package, hostProfile));
+                var position = generated.FindIndex(path => string.Equals(path, file, StringComparison.OrdinalIgnoreCase));
+                return (package, index, position: position < 0 ? int.MaxValue : position);
+            })
+            .OrderBy(entry => entry.position)
+            .ThenBy(entry => entry.index)
+            .Select(entry => entry.package)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Reads "CMakeToolchain generated: &lt;path&gt;", which Conan logs for each file that CMakeToolchain
+    /// writes. Conan 2.35 logs it unscoped in the log of <c>conan workspace install</c>. A
+    /// "conanfile.py (pkg/1.0): " scope before it is accepted too.
+    /// </summary>
+    internal static string? ParseGeneratedFileLine(string line)
+    {
+        const string prefix = "CMakeToolchain generated:";
         var text = CMakeUsageCollector.StripEscapes(line).Trim();
         var scoped = text.IndexOf(": " + prefix, StringComparison.Ordinal);
         var start = text.StartsWith(prefix, StringComparison.Ordinal) ? 0 : scoped >= 0 ? scoped + 2 : -1;
@@ -413,8 +531,8 @@ public sealed class ConanCli
             return null;
         }
 
-        var folder = text.Substring(start + prefix.Length).Trim();
-        return folder.Length > 0 ? folder : null;
+        var file = text.Substring(start + prefix.Length).Trim();
+        return file.Length > 0 ? file : null;
     }
 
     /// <summary>Reads the consumer's (node "0") generators folder from <c>conan install --format=json</c>.</summary>

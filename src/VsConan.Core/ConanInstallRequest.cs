@@ -35,6 +35,13 @@ public sealed class ConanInstallRequest
     /// </summary>
     public ConanProjectKind Kind { get; set; } = ConanProjectKind.Conanfile;
 
+    /// <summary>
+    /// For <see cref="ConanProjectKind.WorkspacePackages"/>: the package folders, where VsConan reads
+    /// the presets of each package after the install (<see cref="PackagePresetsList"/>). If it is
+    /// empty, <see cref="ConanCli.InstallAsync"/> asks Conan for the folders.
+    /// </summary>
+    public IReadOnlyList<string> PackageFolders { get; set; } = System.Array.Empty<string>();
+
     public IReadOnlyList<string> BuildArguments()
     {
         var command = Kind switch
@@ -51,12 +58,15 @@ public sealed class ConanInstallRequest
             // (e.g. build/<profile>/Release, conan-<profile>-release) so profiles don't collide.
             "-c", $"tools.cmake.cmake_layout:build_folder_vars=['const.{HostProfile}']",
             "-c", $"tools.cmake.cmaketoolchain:generator={Generator}",
-            // VsConan writes CMakeUserPresets.json once after all profiles, so VS reloads once.
-            "-c", "tools.cmake.cmaketoolchain:user_presets=",
+            // VsConan writes CMakeUserPresets.json once after all profiles, so VS reloads once. For
+            // packages that build separately, Conan lists each package's presets in a file that VS
+            // does not read, one file for each profile.
+            "-c", "tools.cmake.cmaketoolchain:user_presets="
+                + (Kind == ConanProjectKind.WorkspacePackages ? PackagePresetsList.ConfValue(HostProfile) : string.Empty),
         };
 
         // The JSON graph on stdout reports where the presets were generated. 'conan workspace
-        // install' has no --format; its log names each package's generators folder instead.
+        // install' has no --format; the files of PackagePresetsList give the presets instead.
         if (Kind != ConanProjectKind.WorkspacePackages)
         {
             args.Add("--format=json");

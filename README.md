@@ -79,7 +79,9 @@ for each file Conan touches. VsConan prevents this in three ways:
 - **`CMakeUserPresets.json` is written once.** Conan's per-install update of the file is turned
   off (`user_presets=`). VsConan writes the file itself, as a single file replacement, and only
   when the contents change. A hand-written `CMakeUserPresets.json` (one without a `vendor.conan`
-  key) is never overwritten.
+  key) is never overwritten. For a workspace whose packages build separately, Conan writes a
+  different file that Visual Studio does not read (see
+  [A workspace without a root CMakeLists.txt](#a-workspace-without-a-root-cmakeliststxt)).
 - **Folders start paused.** VsConan pauses CMake as a managed folder opens, before Visual
   Studio's CMake integration reads `"enableCMake"`. VsConan's package loads too late for that, so
   VsConan also includes a workspace settings provider, which Visual Studio creates while it opens
@@ -177,14 +179,22 @@ date.
 
 - **Install.** For each selected profile, VsConan runs `conan workspace install`, with the same
   `-pr:h`, `-pr:b`, `-c` and `--build=missing` arguments as `conan install`. It installs each
-  package in dependency order, the workspace's own packages as editables. There is no
-  `--format=json`, so VsConan reads each package's generators folder from Conan's output.
+  package in dependency order, the workspace's own packages as editables.
+- **The presets of each install.** `conan workspace install` has no `--format=json`. Thus
+  VsConan sets `tools.cmake.cmaketoolchain:user_presets=.vsconan/presets-<profile>.json`. Conan
+  then writes this file in each package folder, with an include of the `CMakePresets.json` that
+  the install generated for the package. Visual Studio does not read the file. VsConan deletes
+  the file before each install and reads it after the install. If the file is not there after
+  the install, the package has no presets for the profile. VsConan gets the dependency order
+  from the lines `CMakeToolchain generated: <file>` in Conan's output. VsConan also writes a
+  `.gitignore` file in each `.vsconan` folder, so Git ignores the files in the folder.
 - **Each package's conanfile** needs settings, the `CMakeToolchain` and `CMakeDeps` generators,
   and `cmake_layout(self)` in `layout()`. There is no root conanfile, so `conanws.py` needs no
   `root_conanfile()`.
 - **Presets.** VsConan writes a `CMakeUserPresets.json` in each package folder, listing that
   package's presets for every selected profile, with the toolchain file anchored to
-  `${sourceDir}`. The configurations have the same `conan-<profile>-<build type>` names in every
+  `${sourceDir}`. If the build folder is outside the package folder, the path goes up with `..`,
+  for example `${sourceDir}/../out/app/...`. The configurations have the same `conan-<profile>-<build type>` names in every
   package. If any package has a hand-written `CMakeUserPresets.json`, VsConan installs nothing
   and the outcome is `userPresetsNotOwned`.
 - **The projects Visual Studio loads.** VsConan sets `"sourceDirectory"` in
@@ -405,6 +415,33 @@ only to Local Cache. The search finds the text in any part of the reference, and
 If the text contains `*` or `?`, the search compares the full reference with the text as a
 wildcard pattern (for example `boost/*` or `*@me/*`).
 
+For the Local Cache item, the details pane shows the storage folder of the cache and the disk
+use. The storage folder is the value of the configuration `core.cache:storage_path`, or the
+folder `p` in the Conan home. The disk use shows the total size and the size of each type of
+folder:
+
+| Row | Contents |
+| --- | --- |
+| **Packages** | The package folders. Builds use the files in these folders. |
+| **Recipes** | The recipe files: the export folders and the export-source folders. |
+| **Sources** | The source folders of the recipes. |
+| **Build folders** | The build folders of the packages that Conan built from source. |
+| **Downloads** | The archives that Conan downloaded, and the metadata files of the recipes and packages. |
+| **Temporary files** | The temporary folder of the cache, and the build folders of builds that did not finish. |
+| **Other** | The database of the cache, and other files, for example Git clones. |
+
+VsConan measures the cache in the background, because the measurement of a large cache can take
+approximately a minute. The **Measured** row shows the time of the measurement. A measurement
+is out of date in these conditions:
+
+- The measurement is older than one hour.
+- VsConan installed or built the open folder after the measurement.
+- You removed items from the cache, cleaned the cache, or clicked **Refresh** after the
+  measurement.
+
+When the details pane shows Local Cache, or when `Conan.ShowStatus` runs, VsConan measures the
+cache again if the last measurement is out of date.
+
 ### Explorer commands
 
 The toolbar and the context menu have these commands. To select more than one item, use
@@ -418,6 +455,8 @@ Ctrl+click and Shift+click.
 | **Copy Folder Path** | Copies the path of the same folder. |
 | **Copy Reference** (Ctrl+C) | Copies the full references of the selected items, one on each line (for example `fmt/11.0.2#<revision>:<package ID>`). For profiles, the command is **Copy Name**, and it copies the names of the profiles. |
 | **Remove from Cache...** (Delete) | Removes the selected items from the cache with `conan remove <item> -c`. This command is available only for items in Local Cache. |
+| **Clean Cache...** | Opens a dialog that removes parts of all the recipes and packages in the cache (see [Clean Cache](#clean-cache)). |
+| **Remove Unused Packages...** | Opens a dialog that finds the packages that no install used for a time, and removes the packages that you select (see [Remove Unused Packages](#remove-unused-packages)). |
 | **Log In...** | Opens the log-in dialog for the selected remote (see [Remotes](#remotes)). This command is available only on the context menu of a remote. |
 | **Log Out...** | Deletes the token that Conan keeps for the selected remote, after you confirm. This command is available only for a remote that has a user. |
 
@@ -434,6 +473,71 @@ Ctrl+click and Shift+click.
 > Conan downloads or builds the packages again when a project needs them.
 
 The tree refreshes after a removal, and after VsConan installs or builds the open folder.
+
+### Free disk space
+
+Two commands remove files from the cache to free disk space: **Clean Cache...** and **Remove
+Unused Packages...**. Each command opens a dialog that shows the sizes. The dialog removes
+nothing until you click its **Clean** or **Remove** button. Then the Task Status Center shows
+the progress, and Conan's log goes to the **Conan** output pane. You cannot cancel a clean or a
+removal. After a clean or a removal, VsConan measures the cache again and refreshes the tree.
+
+VsConan does not clean the cache or remove packages while it installs or builds the open folder.
+
+> **CAUTION:** Make sure that no other Conan command runs during a clean or a removal, for
+> example in a terminal or in another instance of Visual Studio. You cannot undo a clean or a
+> removal.
+
+#### Clean Cache
+
+**Clean Cache...** runs `conan cache clean`, which removes folders from all the recipes and
+packages in the cache. The packages stay in the cache, and builds can use them. The dialog has a
+check box for each part of the cache, with the size of the part from the last measurement:
+
+| Check box | Selected by default | Result of the clean |
+| --- | --- | --- |
+| **Sources** | Yes | Conan gets the sources again if it must build a package from source. |
+| **Temporary files and builds that did not finish** | Yes | No effect on builds. |
+| **Build folders** | No | The `.pdb` files in the build folders are removed (see the caution). |
+| **Downloads and metadata** | No | Conan downloads the archives again if it must. The metadata files are removed permanently. |
+
+To clean the cache:
+
+1. In Conan Explorer, click **Clean Cache...** on the toolbar.
+2. Select the parts of the cache to clean.
+3. Click **Clean**.
+
+> **CAUTION:** Do not clean the build folders if you debug packages that Conan built from
+> source. The build folders can contain the `.pdb` files of these packages. Without these
+> files, the debugger cannot show the source code of the packages, and the linker can show
+> warning LNK4099.
+
+> **CAUTION:** Do not clean the downloads and metadata if a recipe or a package keeps metadata
+> files, for example logs. Conan removes the metadata files permanently.
+
+#### Remove Unused Packages
+
+**Remove Unused Packages...** finds the recipe revisions and the binaries that no install or
+build used for a time. It uses a dry run of `conan remove --lru`, because Conan records when an
+install or a build uses a recipe revision or a binary.
+
+To remove unused packages:
+
+1. In Conan Explorer, click **Remove Unused Packages...** on the toolbar.
+2. In **Not used for**, select 2 weeks, 4 weeks, 13 weeks or 26 weeks.
+3. Clear the check box of each item to keep.
+4. Click **Remove**.
+
+The dialog shows each item with its size:
+
+- A recipe revision shows the number of its binaries. The removal of a recipe revision also
+  removes all its binaries.
+- A binary that is not used, of a recipe revision that is used, shows as a separate item.
+- VsConan keeps the items that the last install of the open folder used, for each host profile.
+  The dialog shows these items, but you cannot select them.
+
+Other projects can use the packages that you remove. Conan downloads or builds these packages
+again when a project needs them.
 
 ## Automation
 
@@ -519,6 +623,15 @@ starts, and again when it finishes:
     `upToDate`, `installing` (an install is running, so CMake is paused until it finishes),
     `building` (`Conan.BuildWorkspace` is running), `cmakePaused`, `configurePresets`,
     `availableProfiles` and `cmakeUsage`.
+  - The status from `Conan.ShowStatus` also has `cache`, the disk use of the Conan cache from
+    the last measurement. It has `measuring` (a measurement runs), `measuredAt` and `bytes`.
+    `bytes` has `total`, `packages`, `recipes`, `source`, `build`, `download`, `temporary` and
+    `other` (see [Local Cache](#local-cache)). `Conan.ShowStatus` does not wait for a
+    measurement. Thus, `bytes` can come from an earlier measurement, or the status can have no
+    `bytes`. If Conan cannot give the storage folder, the status has no `cache`.
+    If the source, build and temporary folders have 2 GB or more, a hint tells the caller about
+    **Clean Cache...** and **Remove Unused Packages...**. No automation command cleans the
+    cache or removes packages.
   - `Conan.InstallDependencies` gives an **install report**: `outcome` (`installed`, `upToDate`,
     `partiallyFailed`, `userPresetsNotOwned`, or `conanTooOld` for a workspace and a Conan older
     than 2.35), `profiles` (the ones Conan ran for),
@@ -623,7 +736,7 @@ Running Object Table. MCP servers that work with several instances need to do th
 teaches a coding agent to work with VsConan. It covers adding a dependency end to end, the rules
 a conanfile must follow, profiles, remotes that need a log-in, which files not to edit, reading
 results and hints, and unattended Visual Studio. The skill tells the agent never to ask for a
-password. Agents that support skills load it when a task touches a VsConan
+password, and never to clean the cache or remove packages. Agents that support skills load it when a task touches a VsConan
 folder.
 
 If the agent has no tools that run VsConan's commands, it uses the skill's

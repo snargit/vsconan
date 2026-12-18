@@ -302,11 +302,30 @@ public class ConanPresetsFileTests
             ConanPresetsFile.AnchorToolchainFile(Path.Combine(root, "build", "generators", "conan_toolchain.cmake"), null, root));
         Assert.Equal("${sourceDir}/build/generators/conan_toolchain.cmake",
             ConanPresetsFile.AnchorToolchainFile("generators/conan_toolchain.cmake", "build", root));
-        Assert.Null(ConanPresetsFile.AnchorToolchainFile(outside, null, root));
+        // Outside the source folder, for example a build folder next to a workspace package.
+        Assert.Equal("${sourceDir}/../elsewhere/conan_toolchain.cmake", ConanPresetsFile.AnchorToolchainFile(outside, null, root));
+        Assert.Equal("${sourceDir}/../out/proj/generators/conan_toolchain.cmake",
+            ConanPresetsFile.AnchorToolchainFile("generators/conan_toolchain.cmake", "../out/proj", root));
+        var otherDrive = Path.GetPathRoot(root)!.StartsWith("Z", StringComparison.OrdinalIgnoreCase) ? @"Y:\" : @"Z:\";
+        Assert.Null(ConanPresetsFile.AnchorToolchainFile(Path.Combine(otherDrive, "build", "conan_toolchain.cmake"), null, root));
         Assert.Null(ConanPresetsFile.AnchorToolchainFile("${sourceDir}/build/conan_toolchain.cmake", null, root));
         Assert.Null(ConanPresetsFile.AnchorToolchainFile("generators/conan_toolchain.cmake", "${sourceDir}/build", root));
         Assert.Null(ConanPresetsFile.AnchorToolchainFile("generators/conan_toolchain.cmake", null, root));
         Assert.Null(ConanPresetsFile.AnchorToolchainFile(null, "build", root));
+    }
+
+    [Theory]
+    [InlineData(@"C:\ws\app", @"C:\ws\app\build\x.cmake", "build/x.cmake")]
+    [InlineData(@"C:\ws\app", @"C:\ws\out\app\x.cmake", "../out/app/x.cmake")]
+    [InlineData(@"C:\ws\app", @"c:\WS\App\x.cmake", "x.cmake")]
+    [InlineData(@"C:\ws\app", @"C:\other\x.cmake", "../../other/x.cmake")]
+    // 'apps' is not in 'app'.
+    [InlineData(@"C:\ws\app", @"C:\ws\apps\x.cmake", "../apps/x.cmake")]
+    [InlineData(@"C:\ws\app", @"D:\ws\app\x.cmake", null)]
+    [InlineData(@"C:\ws\app", @"C:\ws\app", null)]
+    public void RelativeTo_GoesUpWithDotDot_AndNotToAnotherDrive(string root, string full, string? expected)
+    {
+        Assert.Equal(expected, ConanPresetsFile.RelativeTo(root, full));
     }
 }
 

@@ -26,6 +26,7 @@ internal sealed class ConanController
 {
     private readonly AsyncPackage _package;
     private readonly ConanOutputPane _output;
+    private readonly ConanCacheMeter _cacheMeter;
     private const string ConanExecutable = "conan";
 
     private CancellationTokenSource _folderSession = new();
@@ -44,10 +45,12 @@ internal sealed class ConanController
     // The bar is null while it opens, and while the log-in dialog from it is open. Main thread only.
     private readonly Dictionary<string, (ActionInfoBar? Bar, ConanProject Project)> _logInPrompts = new(StringComparer.Ordinal);
 
-    public ConanController(AsyncPackage package, ConanOutputPane output)
+    /// <param name="cacheMeter">Measures the Conan cache for Conan.ShowStatus. The controller invalidates it when an install or build ends.</param>
+    public ConanController(AsyncPackage package, ConanOutputPane output, ConanCacheMeter cacheMeter)
     {
         _package = package;
         _output = output;
+        _cacheMeter = cacheMeter;
     }
 
     /// <summary>
@@ -639,7 +642,7 @@ internal sealed class ConanController
         await TaskScheduler.Default;
         var cli = Cli(project);
         var available = await cli.ListProfilesAsync(_folderSession.Token);
-        return await ProjectStatus.CreateAsync(project, cli, available, _folderSession.Token, Installing, Building);
+        return await ProjectStatus.CreateAsync(project, cli, available, _folderSession.Token, Installing, Building, _cacheMeter);
     }
 
     private bool Installing => Volatile.Read(ref _busy) == InstallRunning;
@@ -756,6 +759,8 @@ internal sealed class ConanController
     private void ReleaseBusy(ConanProject project)
     {
         Interlocked.Exchange(ref _busy, Idle);
+        // An install can use a Conan home that the meter does not know by name, so invalidate all the caches.
+        _cacheMeter.InvalidateAll();
         CacheMayHaveChanged?.Invoke();
         if (Interlocked.Exchange(ref _recheckAfterInstall, 0) == 1)
         {

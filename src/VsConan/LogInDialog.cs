@@ -8,7 +8,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Microsoft.VisualStudio.Imaging;
-using Microsoft.VisualStudio.Imaging.Interop;
 using Microsoft.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Threading;
@@ -60,17 +59,17 @@ internal sealed class LogInDialog : DialogWindow
 
         if (remote.IsUnencrypted)
         {
-            panel.Children.Add(Warning("The URL uses http. The password goes to the server without encryption."));
+            panel.Children.Add(DialogTheme.Warning("The URL uses http. The password goes to the server without encryption."));
         }
 
         if (!remote.VerifySsl)
         {
-            panel.Children.Add(Warning("Conan does not verify the certificate of this server. Another server can act as this server."));
+            panel.Children.Add(DialogTheme.Warning("Conan does not verify the certificate of this server. Another server can act as this server."));
         }
 
         foreach (var file in credentialFiles)
         {
-            panel.Children.Add(Warning(
+            panel.Children.Add(DialogTheme.Warning(
                 $"Conan reads credentials from {file} before it uses this password. If that file has credentials for this remote, Conan uses them instead.",
                 KnownMonikers.StatusInformation));
         }
@@ -195,13 +194,4 @@ internal sealed class LogInDialog : DialogWindow
     private static string LastLines(string? log) =>
         string.Join("\n", (log ?? string.Empty).Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0).Reverse().Take(3).Reverse());
 
-    private static UIElement Warning(string text, ImageMoniker? moniker = null)
-    {
-        var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
-        var image = new CrispImage { Moniker = moniker ?? KnownMonikers.StatusWarning, Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 6, 0) };
-        DockPanel.SetDock(image, Dock.Left);
-        row.Children.Add(image);
-        row.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
-        return row;
-    }
 }

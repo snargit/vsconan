@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -163,14 +164,19 @@ public sealed class ProjectStatus
     [JsonProperty("cmakeUsage", NullValueHandling = NullValueHandling.Ignore)]
     public Dictionary<string, CMakeUsage>? CMakeUsage { get; set; }
 
+    /// <summary>The disk use of the Conan cache, from the last measurement. Omitted if Conan cannot give the storage folder.</summary>
+    [JsonProperty("cache", NullValueHandling = NullValueHandling.Ignore)]
+    public CacheStatus? Cache { get; set; }
+
     /// <summary>What the caller should do next, in words meant for it; omitted when there's nothing to do.</summary>
     [JsonProperty("hints", NullValueHandling = NullValueHandling.Ignore)]
     public List<string>? Hints { get; set; }
 
     /// <param name="cli">Conan, run in the project folder; used to check whether the install is up to date.</param>
+    /// <param name="cacheMeter">Measures the Conan cache, for <see cref="Cache"/>. If it is null, the status has no cache.</param>
     public static async Task<ProjectStatus> CreateAsync(
         ConanProject project, ConanCli cli, IReadOnlyList<string>? availableProfiles, CancellationToken cancellationToken,
-        bool installing = false, bool building = false)
+        bool installing = false, bool building = false, ConanCacheMeter? cacheMeter = null)
     {
         var directory = project.RootDirectory;
         var settings = VsConanSettings.Load(directory);
@@ -209,6 +215,11 @@ public sealed class ProjectStatus
             {
                 status.WorkspacePackages = (await WorkspacePackagesAsync(cli, cancellationToken).ConfigureAwait(false))?.ToList();
             }
+        }
+
+        if (cacheMeter is not null)
+        {
+            status.Cache = await CacheStatus.CreateAsync(cli, cacheMeter, DateTimeOffset.Now, cancellationToken).ConfigureAwait(false);
         }
 
         var state = VsConanState.Load(directory);
@@ -275,6 +286,11 @@ public sealed class ProjectStatus
             hints.Add(CallerHints.CMakeTurnedOffByUser);
         }
 
+        if (Cache?.Bytes is { } bytes && bytes.Cleanable >= CallerHints.LargeCacheBytes)
+        {
+            hints.Add(CallerHints.LargeCache(bytes.Cleanable));
+        }
+
         // Visual Studio configures each package separately, and one fails until its workspace dependencies are built.
         if (project.BuildsPackagesSeparately && UpToDate && !Installing && !Building
             && WorkspaceBuild.ActiveConfigurePreset(project.RootDirectory) is { } active
@@ -290,6 +306,105 @@ public sealed class ProjectStatus
 
         return hints.Count > 0 ? hints : null;
     }
+}
+
+/// <summary>
+/// The disk use of the Conan cache in Conan.ShowStatus. It has sizes only, and no paths. VsConan
+/// measures the cache in the background, because a measurement can take a minute, so a status can
+/// have the sizes of an earlier measurement, or no sizes yet.
+/// </summary>
+public sealed class CacheStatus
+{
+    /// <summary>The age of a measurement after which a status starts a new one.</summary>
+    public static readonly TimeSpan MaximumAge = TimeSpan.FromHours(1);
+
+    /// <summary>True while VsConan measures the cache. Conan.ShowStatus does not wait for the measurement.</summary>
+    [JsonProperty("measuring")]
+    public bool Measuring { get; set; }
+
+    /// <summary>When the measurement of <see cref="Bytes"/> started. Omitted if there is no measurement yet.</summary>
+    [JsonProperty("measuredAt", NullValueHandling = NullValueHandling.Ignore)]
+    public DateTimeOffset? MeasuredAt { get; set; }
+
+    [JsonProperty("bytes", NullValueHandling = NullValueHandling.Ignore)]
+    public CacheBytes? Bytes { get; set; }
+
+    /// <summary>
+    /// The status of the cache that <paramref name="cli"/> uses. It starts a measurement if there is
+    /// no current measurement, or if the last one is older than <see cref="MaximumAge"/>. Null if
+    /// Conan cannot give the storage folder.
+    /// </summary>
+    public static async Task<CacheStatus?> CreateAsync(ConanCli cli, ConanCacheMeter meter, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        string storage;
+        try
+        {
+            storage = await cli.CacheStorageFolderAsync(null, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+
+        return From(meter, storage, now);
+    }
+
+    /// <summary>The status of the cache in <paramref name="storageFolder"/>. It starts a measurement if necessary.</summary>
+    public static CacheStatus From(ConanCacheMeter meter, string storageFolder, DateTimeOffset now)
+    {
+        var measuring = meter.MeasureIfOld(storageFolder, MaximumAge, now);
+        var latest = meter.Latest(storageFolder);
+        return new CacheStatus
+        {
+            Measuring = measuring,
+            MeasuredAt = latest?.MeasuredAt,
+            Bytes = latest is null ? null : CacheBytes.From(latest),
+        };
+    }
+}
+
+/// <summary>The bytes in each type of folder of the Conan cache (see <see cref="ConanCacheCategory"/>).</summary>
+public sealed class CacheBytes
+{
+    [JsonProperty("total")]
+    public long Total { get; set; }
+
+    [JsonProperty("packages")]
+    public long Packages { get; set; }
+
+    [JsonProperty("recipes")]
+    public long Recipes { get; set; }
+
+    [JsonProperty("source")]
+    public long Source { get; set; }
+
+    [JsonProperty("build")]
+    public long Build { get; set; }
+
+    [JsonProperty("download")]
+    public long Download { get; set; }
+
+    [JsonProperty("temporary")]
+    public long Temporary { get; set; }
+
+    [JsonProperty("other")]
+    public long Other { get; set; }
+
+    /// <summary>The bytes in the source, build and temporary folders, which Clean Cache can remove without a new download.</summary>
+    [JsonIgnore]
+    public long Cleanable => Source + Build + Temporary;
+
+    public static CacheBytes From(ConanCacheSizes sizes) => new()
+    {
+        Total = sizes.Total,
+        Packages = sizes[ConanCacheCategory.Packages],
+        Recipes = sizes[ConanCacheCategory.Recipes],
+        Source = sizes[ConanCacheCategory.Source],
+        Build = sizes[ConanCacheCategory.Build],
+        Download = sizes[ConanCacheCategory.Download],
+        Temporary = sizes[ConanCacheCategory.Temporary],
+        Other = sizes[ConanCacheCategory.Other],
+    };
 }
 
 /// <summary>The outcome of Conan.BuildWorkspace: the install it ran first, then each package's build.</summary>
@@ -586,6 +701,14 @@ public sealed class LogInReport
 /// </summary>
 public static class CallerHints
 {
+    /// <summary>The bytes in the source, build and temporary folders of the cache, from which <see cref="LargeCache"/> is a hint.</summary>
+    public const long LargeCacheBytes = 2L * 1024 * 1024 * 1024;
+
+    public static string LargeCache(long cleanableBytes) =>
+        $"The Conan cache has {ConanCacheSizes.Format(cleanableBytes, CultureInfo.InvariantCulture)} in source, build and temporary folders. "
+        + "If the user wants to free disk space, tell them that Clean Cache and Remove Unused Packages in Conan Explorer can remove files. "
+        + "Do not clean the cache or remove packages yourself.";
+
     public static string NoProfiles(bool cmakePaused) =>
         "No host profiles are selected, so no dependencies are installed"
         + (cmakePaused ? " and Visual Studio's CMake stays paused" : string.Empty)

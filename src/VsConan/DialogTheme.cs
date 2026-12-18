@@ -1,6 +1,8 @@
 using System;
 using System.Windows;
 using System.Windows.Controls;
+using Microsoft.VisualStudio.Imaging;
+using Microsoft.VisualStudio.Imaging.Interop;
 using Microsoft.VisualStudio.PlatformUI;
 using Microsoft.VisualStudio.Shell;
 
@@ -30,6 +32,17 @@ internal static class DialogTheme
         password.Setters.Add(new Setter(PasswordBox.CaretBrushProperty, new DynamicResourceExtension(CommonControlsColors.TextBoxTextBrushKey)));
         password.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(2)));
         dialog.Resources[typeof(PasswordBox)] = password;
+    }
+
+    /// <summary>A line of text with an icon, by default the warning icon.</summary>
+    public static UIElement Warning(string text, ImageMoniker? moniker = null)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+        var image = new CrispImage { Moniker = moniker ?? KnownMonikers.StatusWarning, Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 6, 0) };
+        DockPanel.SetDock(image, Dock.Left);
+        row.Children.Add(image);
+        row.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
+        return row;
     }
 
     /// <summary>Makes the Visual Studio style the implicit style for <paramref name="controlType"/> in the dialog.</summary>

@@ -69,7 +69,10 @@ A result has `state` (`succeeded` or `failed`), `error` when it failed, and `res
 - **Status** (`ShowStatus`, `SelectProfiles`): `kind` (`conanfile`, `workspace` or `workspacePerPackage`),
   `conanfile`, `workspacePackages` (a workspace's package folders), `hostProfiles`,
   `buildProfile`, `availableProfiles`, `upToDate`, `installing`, `building`, `cmakePaused`,
-  `usesCmakeLayout` and `configurePresets`.
+  `usesCmakeLayout` and `configurePresets`. `ShowStatus` also gives `cache`, the disk use of the
+  Conan cache: `measuring`, `measuredAt`, and `bytes` with `total`, `packages`, `recipes`,
+  `source`, `build`, `download`, `temporary` and `other`. The sizes can come from an earlier
+  measurement, or be missing while VsConan measures. See [Disk space in the Conan cache](#disk-space-in-the-conan-cache).
 - **Install report** (`InstallDependencies`): `outcome` is `installed`, `upToDate`,
   `partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`. It also has `profiles` (the ones
   Conan ran for) and `configurePresets`. Each profile has `succeeded`, plus `errorOutput` (the end of Conan's
@@ -243,6 +246,21 @@ Passwords and tokens are personal data. Follow these rules:
 - When the outcome is `loggedIn`, or the user says that the log-in is done, run
   `Conan.InstallDependencies` again.
 
+## Disk space in the Conan cache
+
+- **Never clean the Conan cache or remove packages from it.** Do not run `conan cache clean` or
+  `conan remove`, and do not delete folders in the cache. Other projects of the user can use
+  these packages, and the build folders can contain the `.pdb` files that the user debugs with.
+- No VsConan automation command cleans the cache or removes packages. Do not open the Clean
+  Cache or Remove Unused Packages dialogs, and do not click their buttons.
+- If the user asks for more disk space, or a hint says that the cache is large, tell the user
+  about these commands in Conan Explorer (**View > Other Windows > Conan Explorer**):
+  - **Clean Cache...** removes the sources, the temporary files and, if the user selects them,
+    the build folders and the downloads.
+  - **Remove Unused Packages...** removes the packages that no install used for a time. It keeps
+    the packages of the open folder.
+- You can use `cache.bytes` from `ShowStatus` to tell the user how much space each part uses.
+
 ## Files that belong to VsConan and Conan
 
 Don't edit these by hand. VsConan rewrites them or relies on them:
@@ -251,6 +269,8 @@ Don't edit these by hand. VsConan rewrites them or relies on them:
   `workspacePerPackage` workspace). A hand-written one is never overwritten, and the hints say
   so. It may be the user's: ask before removing it.
 - The `build/<profile>/...` folders Conan generates.
+- The `.vsconan/` folder in each package of a `workspacePerPackage` workspace. Conan writes a
+  file there at each install, and VsConan reads the presets of the install from it.
 - `.vs/VsConan/` (`settings.json` holds the user's chosen profiles; `state.json`; results).
 - `"enableCMake"` in `.vs/CMakeWorkspaceSettings.json`. VsConan turns it off while installing
   and back on afterwards. It leaves it off if someone else turned it off. For a

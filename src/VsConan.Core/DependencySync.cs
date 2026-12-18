@@ -218,7 +218,7 @@ public sealed class DependencySync
         try
         {
             var results = await new ConanInstaller(_cli)
-                .InstallAsync(project, settings, onOutput, cancellationToken)
+                .InstallAsync(project, settings, onOutput, cancellationToken, packages)
                 .ConfigureAwait(false);
 
             foreach (var result in results.Where(r => r.Succeeded && !r.PresetsFiles.Any(File.Exists)))
@@ -233,7 +233,7 @@ public sealed class DependencySync
             var allSucceeded = results.All(r => r.Succeeded);
             if (project.BuildsPackagesSeparately)
             {
-                PublishPackagePresets(project, packages, results, allSucceeded, onOutput);
+                PublishPackagePresets(project, results, allSucceeded, onOutput);
             }
             else
             {
@@ -295,11 +295,10 @@ public sealed class DependencySync
     /// <summary>
     /// For a workspace whose packages build separately: writes each package's CMakeUserPresets.json,
     /// remembers the packages in install order (dependencies first), and has VS load those with a
-    /// CMakeLists.txt as its CMake projects. Conan logs each package's presets in that order.
+    /// CMakeLists.txt as its CMake projects. Each result gives its packages in that order.
     /// </summary>
     private static void PublishPackagePresets(
         ConanProject project,
-        IReadOnlyList<string> packages,
         IReadOnlyList<ProfileInstallResult> results,
         bool allSucceeded,
         Action<string> onOutput)
@@ -334,17 +333,10 @@ public sealed class DependencySync
             }
         }
 
-        foreach (var file in results.Where(r => r.Succeeded).SelectMany(r => r.PresetsFiles).Where(File.Exists))
+        foreach (var generated in results.Where(r => r.Succeeded).SelectMany(r => r.PackagePresets).Where(p => File.Exists(p.File)))
         {
-            var package = OwningPackage(file, packages);
-            if (package is null)
-            {
-                onOutput($"Warning: {file} isn't in any of the workspace's package folders, so Visual Studio won't use it.");
-                continue;
-            }
-
-            ConanPresetsFile.AnchorToolchainFiles(file, package);
-            Add(package, file);
+            ConanPresetsFile.AnchorToolchainFiles(generated.File, generated.Package);
+            Add(generated.Package, generated.File);
         }
 
         foreach (var folder in order)
@@ -363,16 +355,5 @@ public sealed class DependencySync
                 + "Visual Studio loads the CMake projects it lists rather than the workspace's packages: "
                 + string.Join(", ", cmakeProjects.Select(folder => UserPresetsFile.RelativePath(directory, folder))) + ".");
         }
-    }
-
-    /// <summary>The package folder <paramref name="file"/> is in (the innermost, if they nest), or null.</summary>
-    internal static string? OwningPackage(string file, IReadOnlyList<string> packages)
-    {
-        var full = Path.GetFullPath(file);
-        return packages
-            .Select(folder => Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar))
-            .Where(folder => full.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(folder => folder.Length)
-            .FirstOrDefault();
     }
 }

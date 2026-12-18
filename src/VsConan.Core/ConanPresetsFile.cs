@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -9,13 +10,14 @@ namespace VsConan.Core;
 public static class ConanPresetsFile
 {
     /// <summary>
-    /// Rewrites each configure preset's <c>toolchainFile</c> as <c>${sourceDir}/...</c> when it lies
-    /// under <paramref name="sourceDirectory"/>. Since 2.3 Conan writes it relative to the build
+    /// Rewrites each configure preset's <c>toolchainFile</c> as <c>${sourceDir}/...</c>, relative to
+    /// <paramref name="sourceDirectory"/>. Since 2.3 Conan writes it relative to the build
     /// folder, and CMake caches that relative value, so VS reports "The toolchain file has changed"
     /// and offers to delete the cache on every reconfigure (and CMake before 4.5 warns that
     /// CMAKE_TOOLCHAIN_FILE was unused). The macro expands to the same absolute path each time and
-    /// keeps the file free of absolute paths. Paths outside the source folder, or that already use a
-    /// macro, are left alone.
+    /// keeps the file free of absolute paths. A path outside the source folder gets ".." parts (for
+    /// example, <c>${sourceDir}/../out/app/...</c> for a workspace package whose build folder is next
+    /// to it). Paths on another drive, or that already use a macro, are left alone.
     /// </summary>
     /// <returns>True if the file changed.</returns>
     public static bool AnchorToolchainFiles(string presetsFile, string sourceDirectory)
@@ -88,12 +90,32 @@ public static class ConanPresetsFile
             full = Path.GetFullPath(Path.Combine(root, binaryDir, toolchainFile));
         }
 
-        var prefix = root + Path.DirectorySeparatorChar;
-        if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        var relative = RelativeTo(root, full);
+        return relative is null ? null : "${sourceDir}/" + relative;
+    }
+
+    /// <summary>
+    /// The path of <paramref name="full"/> relative to <paramref name="root"/>, with '/', and with ".."
+    /// for each folder up from <paramref name="root"/> (for example, for a build folder next to a
+    /// workspace package). Null if the two paths are on different drives.
+    /// </summary>
+    internal static string? RelativeTo(string root, string full)
+    {
+        if (!string.Equals(Path.GetPathRoot(root), Path.GetPathRoot(full), StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
-        return "${sourceDir}/" + full.Substring(prefix.Length).Replace('\\', '/');
+        var separators = new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar };
+        var from = root.Split(separators, StringSplitOptions.RemoveEmptyEntries);
+        var to = full.Split(separators, StringSplitOptions.RemoveEmptyEntries);
+        var common = 0;
+        while (common < from.Length && common < to.Length && string.Equals(from[common], to[common], StringComparison.OrdinalIgnoreCase))
+        {
+            common++;
+        }
+
+        var parts = Enumerable.Repeat("..", from.Length - common).Concat(to.Skip(common)).ToList();
+        return parts.Count == 0 ? null : string.Join("/", parts);
     }
 }

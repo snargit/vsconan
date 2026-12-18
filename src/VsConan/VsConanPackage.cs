@@ -5,6 +5,7 @@ using System.Threading;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
+using VsConan.Core;
 using VsConan.Explorer;
 using Task = System.Threading.Tasks.Task;
 
@@ -28,8 +29,9 @@ public sealed class VsConanPackage : AsyncPackage
         await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
 
         var output = await ConanOutputPane.CreateAsync(this);
-        var controller = _controller = new ConanController(this, output);
-        var explorer = _explorer = new ConanExplorer(this, output, controller);
+        var cacheMeter = new ConanCacheMeter(DisposalToken);
+        var controller = _controller = new ConanController(this, output, cacheMeter);
+        var explorer = _explorer = new ConanExplorer(this, output, controller, cacheMeter);
 
         var commandService = (OleMenuCommandService?)await GetServiceAsync(typeof(IMenuCommandService))
             ?? throw new InvalidOperationException("IMenuCommandService is unavailable.");
@@ -64,6 +66,8 @@ public sealed class VsConanPackage : AsyncPackage
             visible: () => explorer.CanLogIn);
         AddExplorerCommand(commandService, PackageIds.ExplorerLogOut, explorer.LogOutAsync, () => explorer.CanLogOut,
             visible: () => explorer.CanLogOut);
+        AddExplorerCommand(commandService, PackageIds.ExplorerCleanCache, explorer.CleanCacheAsync, () => explorer.CanMaintainCache);
+        AddExplorerCommand(commandService, PackageIds.ExplorerRemoveUnused, explorer.RemoveUnusedAsync, () => explorer.CanMaintainCache);
 
         _solution = (IVsSolution?)await GetServiceAsync(typeof(SVsSolution))
             ?? throw new InvalidOperationException("SVsSolution is unavailable.");

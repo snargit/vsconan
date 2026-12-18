@@ -79,7 +79,7 @@ public class WorkspacePackagesTests
     {
         var args = new ConanInstallRequest(@"C:\src\ws", "msvc-debug", "default") { Kind = ConanProjectKind.WorkspacePackages }.BuildArguments();
 
-        // 'conan workspace install' has no --format: the presets come from its log.
+        // 'conan workspace install' has no --format: each package's presets list gives the presets.
         Assert.Equal(
             new[]
             {
@@ -88,37 +88,65 @@ public class WorkspacePackagesTests
                 "-pr:b", "default",
                 "-c", "tools.cmake.cmake_layout:build_folder_vars=['const.msvc-debug']",
                 "-c", "tools.cmake.cmaketoolchain:generator=Ninja",
-                "-c", "tools.cmake.cmaketoolchain:user_presets=",
+                "-c", "tools.cmake.cmaketoolchain:user_presets=.vsconan/presets-msvc-debug.json",
                 "--build=missing",
             },
             args);
     }
 
     [Theory]
-    [InlineData(@"Generators folder: C:\ws\liba\build\default\Release\generators", @"C:\ws\liba\build\default\Release\generators")]
-    [InlineData("  \u001b[32mGenerators folder: C:\\ws\\app\\gen\u001b[0m  ", @"C:\ws\app\gen")]
-    [InlineData(@"conanfile.py (liba/0.1): Generators folder: C:\ws\liba\gen", @"C:\ws\liba\gen")]
-    [InlineData("Generators folder:", null)]
-    [InlineData(@"conanfile.py (liba/0.1): Writing generators to C:\ws\liba\gen", null)]
-    [InlineData(@"conanfile.py: Generator 'CMakeToolchain' calling 'generate()'", null)]
-    public void ParseGeneratorsFolderLine_ReadsTheFolderConanLogs(string line, string? expected)
+    [InlineData(@"CMakeToolchain generated: C:\ws\liba\.vsconan/presets-default.json", @"C:\ws\liba\.vsconan/presets-default.json")]
+    [InlineData("  \u001b[32mCMakeToolchain generated: C:\\ws\\app\\x.json\u001b[0m  ", @"C:\ws\app\x.json")]
+    [InlineData(@"conanfile.py (liba/0.1): CMakeToolchain generated: C:\ws\liba\x.json", @"C:\ws\liba\x.json")]
+    [InlineData("CMakeToolchain generated:", null)]
+    [InlineData(@"Generators folder: C:\ws\liba\gen", null)]
+    public void ParseGeneratedFileLine_ReadsTheFileConanLogs(string line, string? expected)
     {
-        Assert.Equal(expected, ConanCli.ParseGeneratorsFolderLine(line));
+        Assert.Equal(expected, ConanCli.ParseGeneratedFileLine(line));
     }
 
     [Fact]
-    public void OwningPackage_IsTheInnermostPackageFolderTheFileIsIn()
+    public void InstallOrder_IsTheOrderOfThePresetsLists_ThenTheOtherPackages()
     {
         var root = Path.Combine(Path.GetTempPath(), "ws");
         var liba = Path.Combine(root, "liba");
-        var nested = Path.Combine(root, "liba", "tools");
-        var packages = new[] { liba, nested, Path.Combine(root, "lib") };
+        var app = Path.Combine(root, "app");
+        var libb = Path.Combine(root, "libb");
+        var generated = new[]
+        {
+            Path.Combine(app, "build", "generators", "conan_toolchain.cmake"),
+            // Conan joins the conf value to the package folder with '/'.
+            liba + @"\.vsconan/presets-p.json",
+            PackagePresetsList.GetPath(app, "other"),
+            PackagePresetsList.GetPath(app, "p"),
+        };
 
-        Assert.Equal(liba, DependencySync.OwningPackage(Path.Combine(liba, "build", "generators", "CMakePresets.json"), packages));
-        Assert.Equal(nested, DependencySync.OwningPackage(Path.Combine(nested, "build", "CMakePresets.json"), packages));
-        // 'libab' isn't in 'lib' (or 'liba').
-        Assert.Null(DependencySync.OwningPackage(Path.Combine(root, "libab", "CMakePresets.json"), packages));
-        Assert.Null(DependencySync.OwningPackage(Path.Combine(root, "CMakePresets.json"), packages));
+        Assert.Equal(new[] { liba, app, libb }, ConanCli.InstallOrder(new[] { app, libb, liba }, "p", generated));
+    }
+
+    [Fact]
+    public void PresetsList_PrepareDeletesTheOldFileAndWritesAGitignore_ReadResolvesTheIncludes()
+    {
+        using var dir = new TempDirectory();
+        var package = Path.Combine(dir.Path, "app");
+        var file = PackagePresetsList.GetPath(package, "msvc/debug");
+        Assert.Equal(Path.Combine(package, ".vsconan", "presets-msvc_debug.json"), file);
+        Assert.Equal(".vsconan/presets-msvc_debug.json", PackagePresetsList.ConfValue("msvc/debug"));
+        dir.Write(Path.Combine("app", ".vsconan", "presets-msvc_debug.json"), "{}");
+
+        PackagePresetsList.Prepare(new[] { package }, "msvc/debug");
+
+        Assert.False(File.Exists(file));
+        Assert.Contains("*", File.ReadAllLines(Path.Combine(package, ".vsconan", ".gitignore")));
+        Assert.Empty(PackagePresetsList.Read(package, "msvc/debug"));
+
+        File.WriteAllText(file, """{ "version": 4, "vendor": { "conan": {} }, "include": [ "../../out/app/generators/CMakePresets.json", 7 ] }""");
+        Assert.Equal(
+            new[] { Path.Combine(dir.Path, "out", "app", "generators", "CMakePresets.json") },
+            PackagePresetsList.Read(package, "msvc/debug"));
+
+        File.WriteAllText(file, "not json");
+        Assert.Empty(PackagePresetsList.Read(package, "msvc/debug"));
     }
 
     [Fact]
@@ -306,6 +334,39 @@ public class WorkspacePackagesIntegrationTests
         await sync.RunAsync(oneProject, settings, force: false, _ => { }, CancellationToken.None);
         Assert.Empty(CMakeSourceDirectories.Read(ws.Path));
         Assert.Null(VsConanState.Load(ws.Path).PackagePresets);
+    }
+
+    [Fact]
+    public async Task RunAsync_UsesTheDependencyOrder_AndABuildFolderOutsideThePackage()
+    {
+        using var ws = new TempDirectory();
+        var project = WorkspacePackagesFixture.Create(ws);
+        // The application first in conanws.yml, and its build folder next to the package folders.
+        ws.Write("conanws.yml", "packages:\n  - path: app\n    ref: app/0.1\n  - path: liba\n    ref: liba/0.1\n");
+        ws.Write(Path.Combine("app", "conanfile.py"), WorkspacePackagesFixture.Package("app", "liba/0.1")
+            .Replace("cmake_layout(self)", "cmake_layout(self, build_folder=\"../out/app\")"));
+        var settings = new VsConanSettings { HostProfiles = { "default" } };
+        var output = new List<string>();
+        var liba = Path.Combine(ws.Path, "liba");
+        var app = Path.Combine(ws.Path, "app");
+        // A presets list from an earlier install is not used.
+        ws.Write(Path.Combine("liba", ".vsconan", "presets-default.json"), """{ "vendor": { "conan": {} }, "include": [ "old/CMakePresets.json" ] }""");
+
+        var result = await new DependencySync(new ConanCli("conan", ws.Path)).RunAsync(
+            project, settings, force: false, line => { lock (output) { output.Add(line); } }, CancellationToken.None);
+
+        Assert.True(result.Outcome == SyncOutcome.Installed, string.Join("\n", output));
+        Assert.Equal(new[] { "liba", "app" }, VsConanState.Load(ws.Path).PackagePresets);
+        Assert.StartsWith(Path.Combine(liba, "build", "default"), Assert.Single(UserPresetsFile.ReadIncludes(liba)));
+        var include = Assert.Single(UserPresetsFile.ReadIncludes(app));
+        Assert.StartsWith(Path.Combine(ws.Path, "out", "app", "default"), include);
+        Assert.Contains("conan-default-release", UserPresetsFile.CurrentConfigurePresetNames(app));
+
+        // Anchored to the package, with ".." up to the build folder next to it.
+        var toolchain = (string?)JObject.Parse(File.ReadAllText(include))["configurePresets"]![0]!["toolchainFile"];
+        Assert.StartsWith("${sourceDir}/../out/app/default/", toolchain);
+        Assert.True(File.Exists(Path.Combine(app, ".vsconan", ".gitignore")));
+        Assert.DoesNotContain(output, line => line.StartsWith("Warning:", StringComparison.Ordinal));
     }
 
     [Fact]

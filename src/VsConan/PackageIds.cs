@@ -28,6 +28,8 @@ internal static class PackageIds
     public const int ExplorerOpenProfile = 0x0206;
     public const int ExplorerLogIn = 0x0207;
     public const int ExplorerLogOut = 0x0208;
+    public const int ExplorerCleanCache = 0x0209;
+    public const int ExplorerRemoveUnused = 0x020A;
     public const int ExplorerToolbar = 0x1100;
     public const int ExplorerContextMenu = 0x1110;
 }

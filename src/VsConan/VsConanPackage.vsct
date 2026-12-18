@@ -51,6 +51,12 @@
       <Group guid="guidVsConanCmdSet" id="ExplorerRefreshGroup" priority="0x0300">
         <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
       </Group>
+      <Group guid="guidVsConanCmdSet" id="ExplorerToolbarCacheGroup" priority="0x0200">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbar" />
+      </Group>
+      <Group guid="guidVsConanCmdSet" id="ExplorerCacheGroup" priority="0x0250">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
+      </Group>
     </Groups>
 
     <!--
@@ -199,6 +205,23 @@
           <ButtonText>Remove from Cache...</ButtonText>
         </Strings>
       </Button>
+      <!-- Each one opens a dialog. Only the user can start the clean or the removal from the dialog. -->
+      <Button guid="guidVsConanCmdSet" id="ExplorerCleanCacheId" priority="0x0100" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarCacheGroup" />
+        <Icon guid="ImageCatalogGuid" id="CleanData" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Clean Cache...</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidVsConanCmdSet" id="ExplorerRemoveUnusedId" priority="0x0200" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarCacheGroup" />
+        <Icon guid="ImageCatalogGuid" id="ClearCollection" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Remove Unused Packages...</ButtonText>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
@@ -218,6 +241,12 @@
     </CommandPlacement>
     <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerRefreshId" priority="0x0100">
       <Parent guid="guidVsConanCmdSet" id="ExplorerRefreshGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerCleanCacheId" priority="0x0100">
+      <Parent guid="guidVsConanCmdSet" id="ExplorerCacheGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerRemoveUnusedId" priority="0x0200">
+      <Parent guid="guidVsConanCmdSet" id="ExplorerCacheGroup" />
     </CommandPlacement>
   </CommandPlacements>
 
@@ -242,6 +271,8 @@
       <IDSymbol name="ExplorerOpenProfileId" value="0x0206" />
       <IDSymbol name="ExplorerLogInId" value="0x0207" />
       <IDSymbol name="ExplorerLogOutId" value="0x0208" />
+      <IDSymbol name="ExplorerCleanCacheId" value="0x0209" />
+      <IDSymbol name="ExplorerRemoveUnusedId" value="0x020A" />
       <IDSymbol name="ExplorerToolbar" value="0x1100" />
       <IDSymbol name="ExplorerToolbarGroup" value="0x1101" />
       <IDSymbol name="ExplorerContextMenu" value="0x1110" />
@@ -249,6 +280,8 @@
       <IDSymbol name="ExplorerRemoveGroup" value="0x1112" />
       <IDSymbol name="ExplorerRefreshGroup" value="0x1113" />
       <IDSymbol name="ExplorerRemoteGroup" value="0x1114" />
+      <IDSymbol name="ExplorerCacheGroup" value="0x1115" />
+      <IDSymbol name="ExplorerToolbarCacheGroup" value="0x1102" />
     </GuidSymbol>
   </Symbols>
 
