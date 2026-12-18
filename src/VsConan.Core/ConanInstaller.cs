@@ -9,9 +9,10 @@ public sealed class ProfileInstallResult
 {
     public ProfileInstallResult(
         string profile, int exitCode, string? presetsFile, string? errorOutput = null, CMakeUsage? cmakeUsage = null,
-        IReadOnlyList<string>? presetsFiles = null, InstallGraph? graph = null)
+        IReadOnlyList<string>? presetsFiles = null, InstallGraph? graph = null, ConanAuthFailure? authFailure = null)
     {
         Profile = profile;
+        AuthFailure = authFailure;
         Graph = graph;
         ExitCode = exitCode;
         PresetsFile = presetsFile;
@@ -41,6 +42,9 @@ public sealed class ProfileInstallResult
 
     /// <summary>The dependency graph of the install, if it succeeded and Conan reported the graph.</summary>
     public InstallGraph? Graph { get; }
+
+    /// <summary>If the install failed because a remote needs a log-in or rejected the credentials, the remote and the problem.</summary>
+    public ConanAuthFailure? AuthFailure { get; }
 
     public bool Succeeded => ExitCode == 0;
 }

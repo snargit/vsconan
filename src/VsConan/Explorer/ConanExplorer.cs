@@ -21,11 +21,12 @@ namespace VsConan.Explorer;
 
 /// <summary>
 /// The state and the actions of the Conan Explorer tool window, the details of the selected node,
-/// and the commands on the selection. The tree has three groups:
+/// and the commands on the selection. The tree has four groups:
 /// <list type="bullet">
 /// <item>This Folder: for a Conan project, the dependency graph of the last install of each host
 /// profile, from .vs/VsConan/graphs.json (see <see cref="InstallGraphStore"/>).</item>
 /// <item>Profiles: the profiles in the Conan home.</item>
+/// <item>Remotes: the remotes in the Conan home, and the user that Conan has for each one.</item>
 /// <item>Local Cache: recipe names, references, recipe revisions, packages and package revisions.</item>
 /// </list>
 /// Conan runs in the open folder, as for the other VsConan commands, so a .conanrc there selects
@@ -42,6 +43,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     private readonly Dictionary<string, ExplorerNode> _names = new(StringComparer.Ordinal);
     private readonly ExplorerNode _folderGroup;
     private readonly ExplorerNode _profilesGroup;
+    private readonly ExplorerNode _remotesGroup;
     private readonly ExplorerNode _cacheGroup;
 
     private string? _folder;
@@ -67,8 +69,10 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         _controller = controller;
         _folderGroup = ExplorerNode.Group(this, "group:folder", "This Folder", KnownMonikers.FolderOpened);
         _profilesGroup = ExplorerNode.Group(this, "group:profiles", "Profiles", KnownMonikers.Settings);
+        _remotesGroup = ExplorerNode.Group(this, "group:remotes", "Remotes", KnownMonikers.CloudGroup);
         _cacheGroup = ExplorerNode.Group(this, "group:cache", "Local Cache", KnownMonikers.Cache);
         Roots.Add(_profilesGroup);
+        Roots.Add(_remotesGroup);
         Roots.Add(_cacheGroup);
         _controller.CacheMayHaveChanged += () => _package.JoinableTaskFactory.RunAsync(RefreshIfStartedAsync).FileAndForget("VsConan/ExplorerRefresh");
     }
@@ -151,7 +155,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
 
         try
         {
-            var (home, profiles, references) = await Task.Run(async () =>
+            var (home, profiles, remotes, references) = await Task.Run(async () =>
             {
                 var conanHome = await cli.ConfigHomeAsync(cancellationToken).ConfigureAwait(false);
                 IReadOnlyList<ExplorerNode> profileNodes;
@@ -164,7 +168,20 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
                     profileNodes = new[] { ExplorerNode.Message(Describe(ex), KnownMonikers.StatusError) };
                 }
 
-                return (conanHome, profileNodes, await cli.ListReferencesAsync(cancellationToken).ConfigureAwait(false));
+                IReadOnlyList<ExplorerNode> remoteNodes;
+                try
+                {
+                    var list = await cli.ListRemotesAsync(cancellationToken).ConfigureAwait(false);
+                    remoteNodes = list.Count == 0
+                        ? new[] { ExplorerNode.Message("No remotes. Use 'conan remote add' to add one.", KnownMonikers.StatusInformation) }
+                        : list.Select(ExplorerNode.RemoteNode).ToList();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    remoteNodes = new[] { ExplorerNode.Message(Describe(ex), KnownMonikers.StatusError) };
+                }
+
+                return (conanHome, profileNodes, remoteNodes, await cli.ListReferencesAsync(cancellationToken).ConfigureAwait(false));
             }, cancellationToken);
 
             await _package.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
@@ -172,17 +189,22 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
             HomeText = "Conan home: " + home;
             if (!string.Equals(home, _home, StringComparison.OrdinalIgnoreCase))
             {
-                // Another Conan home: nothing in the cache or the profiles applies.
+                // Another Conan home: nothing in the cache, the profiles or the remotes applies.
                 _home = home;
                 _names.Clear();
                 _cacheGroup.Children.Clear();
                 _profilesGroup.Children.Clear();
+                _remotesGroup.Children.Clear();
                 PruneSelection(showDetails: false);
             }
 
             _profilesGroup.MergeChildren(profiles);
             var profileCount = profiles.Count(node => node.Kind == NodeKind.Profile);
             _profilesGroup.SetDetail(profileCount == 0 && profiles.Count > 0 ? null : ExplorerNode.Count(profileCount, "profile"));
+
+            _remotesGroup.MergeChildren(remotes);
+            var remoteCount = remotes.Count(node => node.Kind == NodeKind.Remote);
+            _remotesGroup.SetDetail(remoteCount == 0 ? null : ExplorerNode.Count(remoteCount, "remote"));
 
             MergeReferences(references);
             _referenceCount = references.Count;
@@ -249,6 +271,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         }
 
         groups.Add(_profilesGroup);
+        groups.Add(_remotesGroup);
         groups.Add(_cacheGroup);
         ExplorerNode.Merge(Roots, groups);
         PruneSelection(showDetails: true);
@@ -517,6 +540,9 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
             case NodeKind.Profile:
                 ShowProfileDetails(node);
                 return;
+            case NodeKind.Remote:
+                Details = RemoteDetails(node.Remote!);
+                return;
         }
 
         var folders = new List<(DetailRow Row, ConanCacheItem Item, string? Folder)>();
@@ -603,6 +629,11 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
                 rows.Add(PathRow("Folder", Path.Combine(_home, "profiles")));
                 rows.Add(new DetailRow("Profiles", node.Children.Count(child => child.Kind == NodeKind.Profile).ToString(CultureInfo.CurrentCulture)));
             }
+            else if (node == _remotesGroup)
+            {
+                rows.Add(PathRow("File", Path.Combine(_home, "remotes.json")));
+                rows.Add(new DetailRow("Remotes", node.Children.Count(child => child.Kind == NodeKind.Remote).ToString(CultureInfo.CurrentCulture)));
+            }
             else
             {
                 rows.Add(PathRow("Conan home", _home));
@@ -611,6 +642,50 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         }
 
         return new NodeDetails(node.Label, "Group", new[] { new DetailSection(node.Label, rows) });
+    }
+
+    /// <summary>
+    /// The details of a remote. They never include a password or a token: Conan does not report them,
+    /// and <see cref="ConanRemote.Url"/> hides credentials in the URL. UI automation can read this pane.
+    /// </summary>
+    private static NodeDetails RemoteDetails(ConanRemote remote)
+    {
+        static string YesNo(bool value) => value ? "Yes" : "No";
+
+        var rows = new List<DetailRow>
+        {
+            new("URL", remote.Url),
+            new("Enabled", YesNo(remote.Enabled)),
+            new("Verify SSL", YesNo(remote.VerifySsl)),
+        };
+        if (remote.RemoteType is { Length: > 0 } type) rows.Add(new DetailRow("Type", type));
+        if (remote.ForceAuth) rows.Add(new DetailRow("Log-in", "Before the first request (force_auth)"));
+        if (remote.RecipesOnly) rows.Add(new DetailRow("Recipes only", "Yes"));
+        if (remote.AllowedPackages is { Count: > 0 } allowed) rows.Add(new DetailRow("Allowed packages", string.Join(", ", allowed)));
+
+        var sections = new List<DetailSection>
+        {
+            new("Remote", rows),
+            new("Log-in", new[]
+            {
+                new DetailRow("User", remote.User ?? "(anonymous)"),
+                new DetailRow("State", remote.User is not null && remote.Authenticated ? "Logged in" : "Not logged in"),
+            }),
+        };
+
+        var warnings = new List<DetailRow>();
+        if (remote.IsUnencrypted)
+        {
+            warnings.Add(new DetailRow("http", "The URL uses http, so a password and the token go to the server without encryption."));
+        }
+
+        if (!remote.VerifySsl)
+        {
+            warnings.Add(new DetailRow("SSL", "Conan does not verify the server's certificate, so another server can act as this one."));
+        }
+
+        if (warnings.Count > 0) sections.Add(new DetailSection("Security", warnings));
+        return new NodeDetails(remote.Name, KindText(NodeKind.Remote), sections);
     }
 
     private static NodeDetails InstalledProfileDetails(ExplorerNode node)
@@ -866,6 +941,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         NodeKind.InstalledProfile => "Install of the folder for a host profile",
         NodeKind.Dependency => "Package in the dependency graph",
         NodeKind.Profile => "Profile",
+        NodeKind.Remote => "Remote",
         NodeKind.Name => "Recipe name",
         NodeKind.Reference => "Recipe",
         NodeKind.RecipeRevision => "Recipe revision",
@@ -889,9 +965,9 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     /// <summary>True when the selection is one profile, which Open Profile opens in the editor.</summary>
     public bool CanOpenProfile => _selection.Count == 1 && _selection[0].ProfileName is not null;
 
-    /// <summary>The text of the Copy command: "Copy Name" for profiles, otherwise "Copy Reference".</summary>
+    /// <summary>The text of the Copy command: "Copy Name" for profiles and remotes, otherwise "Copy Reference".</summary>
     public string CopyCommandText =>
-        _selection.Count > 0 && _selection.All(node => node.Kind is NodeKind.Profile or NodeKind.InstalledProfile) ? "Copy Name" : "Copy Reference";
+        _selection.Count > 0 && _selection.All(node => node.Kind is NodeKind.Profile or NodeKind.InstalledProfile or NodeKind.Remote) ? "Copy Name" : "Copy Reference";
 
     /// <summary>Copies the references of the selected items, or the names of the selected profiles, one on each line.</summary>
     public void CopyReference()

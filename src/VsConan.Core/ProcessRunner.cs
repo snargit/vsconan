@@ -100,6 +100,9 @@ internal static class ProcessRunner
         };
 
         process.Start();
+        // No process that VsConan runs reads its input. If one tries to (for example, a prompt that
+        // Conan's core:non_interactive does not stop), it gets the end of the input and does not wait for ever.
+        process.StandardInput.Close();
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
 
@@ -116,6 +119,7 @@ internal static class ProcessRunner
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,

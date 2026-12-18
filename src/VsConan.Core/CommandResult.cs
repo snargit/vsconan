@@ -434,6 +434,7 @@ public sealed class InstallReport
                 Succeeded = p.Succeeded,
                 ExitCode = p.ExitCode,
                 ErrorOutput = p.Succeeded ? null : p.ErrorOutput,
+                Authentication = p.Succeeded || p.AuthFailure is null ? null : AuthenticationOutcome.Create(p.AuthFailure),
             })
             .ToList(),
         ConfigurePresets = DependencySync.CurrentConfigurePresetNames(project).ToList(),
@@ -459,6 +460,16 @@ public sealed class InstallReport
         if (failed.Count > 0)
         {
             hints.Add(CallerHints.ProfilesFailed(failed));
+        }
+
+        // One hint for each remote and problem, however many profiles it stopped.
+        foreach (var failure in result.Profiles
+            .Where(p => !p.Succeeded && p.AuthFailure is not null)
+            .Select(p => p.AuthFailure!)
+            .GroupBy(f => (f.Remote, f.Problem))
+            .Select(g => g.First()))
+        {
+            hints.Add(CallerHints.AuthFailed(failure));
         }
 
         var withoutPresets = result.Profiles
@@ -496,6 +507,37 @@ public sealed class InstallReport
         /// <summary>For a failed profile, the end of Conan's output, where it reports the error.</summary>
         [JsonProperty("errorOutput", NullValueHandling = NullValueHandling.Ignore)]
         public string? ErrorOutput { get; set; }
+
+        /// <summary>For a profile that failed because a remote needs a log-in or rejected the credentials, the remote and the problem.</summary>
+        [JsonProperty("authentication", NullValueHandling = NullValueHandling.Ignore)]
+        public AuthenticationOutcome? Authentication { get; set; }
+    }
+
+    /// <summary>A remote that stopped an install. It never has a password: VsConan does not know one.</summary>
+    public sealed class AuthenticationOutcome
+    {
+        [JsonProperty("remote")]
+        public string Remote { get; set; } = string.Empty;
+
+        /// <summary>logInNeeded, wrongCredentials or permissionDenied.</summary>
+        [JsonProperty("problem")]
+        public string Problem { get; set; } = string.Empty;
+
+        /// <summary>For permissionDenied, the user that the remote rejected, if Conan reported it.</summary>
+        [JsonProperty("user", NullValueHandling = NullValueHandling.Ignore)]
+        public string? User { get; set; }
+
+        public static AuthenticationOutcome Create(ConanAuthFailure failure) => new()
+        {
+            Remote = failure.Remote,
+            Problem = failure.Problem switch
+            {
+                ConanAuthProblem.WrongCredentials => "wrongCredentials",
+                ConanAuthProblem.PermissionDenied => "permissionDenied",
+                _ => "logInNeeded",
+            },
+            User = failure.User,
+        };
     }
 }
 
@@ -563,6 +605,36 @@ public static class CallerHints
         $"Conan failed for {Name(profiles)}: errorOutput has the end of its output, and the Conan pane of the Output window has the full log. "
         + "Profiles that succeeded have current presets, and a failed one keeps those of its last successful install. "
         + "Fix the cause, then run Conan.InstallDependencies again.";
+
+    /// <summary>
+    /// What to do when a remote stopped an install. Only the user can log in: an agent must not ask
+    /// for a password, and must not put one on a command line, where other processes and logs can see it.
+    /// </summary>
+    public static string AuthFailed(ConanAuthFailure failure)
+    {
+        const string NoPassword =
+            "Do not ask the user for a password or token, and do not run 'conan remote login' yourself: the user must type the password only into Conan's own prompt. ";
+        var remote = failure.Remote;
+        return failure.Problem switch
+        {
+            ConanAuthProblem.WrongCredentials =>
+                $"Remote '{remote}' rejected the credentials that Conan got without a prompt "
+                + "(from a CONAN_LOGIN_USERNAME or CONAN_PASSWORD environment variable, credentials.json in the Conan home, or an authentication plug-in). "
+                + NoPassword
+                + "Ask the user to correct those credentials, or to remove them and log in with 'conan remote login' in a terminal. "
+                + "Then run Conan.InstallDependencies again.",
+            ConanAuthProblem.PermissionDenied =>
+                $"Remote '{remote}' denied permission to {(failure.User is { Length: > 0 } user ? $"user '{user}'" : "the user")}. "
+                + NoPassword
+                + "Ask the user to get permission, or to log in as another user with 'conan remote login' in a terminal. "
+                + "Then run Conan.InstallDependencies again.",
+            _ =>
+                $"Remote '{remote}' needs a log-in, and VsConan runs Conan non-interactively, so Conan could not ask for one. "
+                + NoPassword
+                + $"Ask the user to log in with 'conan remote login {remote}' in a terminal. "
+                + "Then run Conan.InstallDependencies again.",
+        };
+    }
 
     public static string NoPresets(IReadOnlyList<string> profiles) =>
         $"Conan wrote no CMakePresets.json for {Name(profiles)}, so Visual Studio has no configuration for it. "

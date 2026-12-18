@@ -138,6 +138,18 @@ public sealed class ConanCli
     }
 
     /// <summary>
+    /// The remotes in the Conan home, in Conan's order, with the user that Conan has for each one.
+    /// Both commands read the Conan home only, and do not connect to the remotes. If Conan cannot list
+    /// the users, the remotes have no user.
+    /// </summary>
+    public async Task<IReadOnlyList<ConanRemote>> ListRemotesAsync(CancellationToken cancellationToken)
+    {
+        var remotes = await RunCapturingErrorsAsync(new[] { "remote", "list", "--format=json" }, null, cancellationToken).ConfigureAwait(false);
+        var users = await RunAsync(new[] { "remote", "list-users", "--format=json" }, cancellationToken).ConfigureAwait(false);
+        return ConanRemote.Parse(remotes.StandardOutput, users.ExitCode == 0 ? users.StandardOutput : null);
+    }
+
+    /// <summary>
     /// Removes an item, and everything it contains, from the local cache (<c>conan remove -c</c>).
     /// A reference without a revision removes all its revisions. Conan's log goes to <paramref name="onOutput"/>.
     /// </summary>
@@ -159,7 +171,7 @@ public sealed class ConanCli
     {
         var tail = new OutputTail();
         var result = await ProcessRunner.RunAsync(
-            Executable, arguments, WorkingDirectory,
+            Executable, NonInteractive(arguments), WorkingDirectory,
             line =>
             {
                 tail.Add(line);
@@ -181,7 +193,31 @@ public sealed class ConanCli
     }
 
     private Task<ProcessResult> RunAsync(IEnumerable<string> arguments, CancellationToken cancellationToken) =>
-        ProcessRunner.RunAsync(Executable, arguments, WorkingDirectory, null, cancellationToken);
+        ProcessRunner.RunAsync(Executable, NonInteractive(arguments), WorkingDirectory, null, cancellationToken);
+
+    /// <summary>
+    /// The core configuration that stops Conan from asking for input. VsConan runs Conan with no
+    /// console, so a prompt (for example, for a remote's user name and password) would wait for ever.
+    /// With this configuration, Conan fails with "Conan interactive mode disabled" instead.
+    /// </summary>
+    internal const string NonInteractiveConf = "core:non_interactive=True";
+
+    /// <summary>
+    /// The arguments with <c>-cc core:non_interactive=True</c> added. Every Conan command accepts
+    /// <c>-cc</c>, except <c>conan --version</c>, which gets its arguments unchanged.
+    /// </summary>
+    internal static IReadOnlyList<string> NonInteractive(IEnumerable<string> arguments)
+    {
+        var list = arguments.ToList();
+        if (list.Count == 0 || list[0].StartsWith("-", StringComparison.Ordinal))
+        {
+            return list;
+        }
+
+        list.Add("-cc");
+        list.Add(NonInteractiveConf);
+        return list;
+    }
 
     /// <summary>
     /// Runs the install. Conan's log goes to <paramref name="onOutput"/>; the JSON graph is parsed.
@@ -194,13 +230,15 @@ public sealed class ConanCli
         ConanInstallRequest request, Action<string> onOutput, CancellationToken cancellationToken)
     {
         var tail = new OutputTail();
+        var auth = new ConanAuthFailure.Detector();
         var usage = new CMakeUsageCollector();
         var generatorsFolders = new List<string>();
         var result = await ProcessRunner.RunAsync(
-            Executable, request.BuildArguments(), request.ProjectDirectory,
+            Executable, NonInteractive(request.BuildArguments()), request.ProjectDirectory,
             line =>
             {
                 tail.Add(line);
+                auth.Add(line);
                 usage.Add(line);
                 if (ParseGeneratorsFolderLine(line) is { } folder)
                 {
@@ -218,7 +256,7 @@ public sealed class ConanCli
 
         if (result.ExitCode != 0)
         {
-            return new ProfileInstallResult(request.HostProfile, result.ExitCode, null, tail.ToString());
+            return new ProfileInstallResult(request.HostProfile, result.ExitCode, null, tail.ToString(), authFailure: auth.Result);
         }
 
         if (request.Kind == ConanProjectKind.WorkspacePackages)

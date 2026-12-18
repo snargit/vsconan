@@ -31,7 +31,7 @@ internal enum NodeKind
 {
     /// <summary>Text in the tree, such as "Loading..." or an error. It cannot be selected.</summary>
     Message,
-    /// <summary>A top-level node: This Folder, Profiles or Local Cache.</summary>
+    /// <summary>A top-level node: This Folder, Profiles, Remotes or Local Cache.</summary>
     Group,
     /// <summary>Under This Folder: the install of the folder for one host profile.</summary>
     InstalledProfile,
@@ -39,6 +39,8 @@ internal enum NodeKind
     Dependency,
     /// <summary>Under Profiles: a profile in the Conan home.</summary>
     Profile,
+    /// <summary>Under Remotes: a remote in the Conan home.</summary>
+    Remote,
     /// <summary>A recipe name, which groups the references (versions, users and channels) that have it.</summary>
     Name,
     Reference,
@@ -99,6 +101,9 @@ internal sealed class ExplorerNode : ObservableObject
 
     /// <summary>The profile name of a <see cref="NodeKind.Profile"/> or <see cref="NodeKind.InstalledProfile"/> node.</summary>
     public string? ProfileName { get; private set; }
+
+    /// <summary>For a <see cref="NodeKind.Remote"/> node, the remote and its log-in state.</summary>
+    public ConanRemote? Remote { get; private set; }
 
     /// <summary>True for the latest revision of a recipe or a package.</summary>
     public bool IsLatest { get; private set; }
@@ -175,6 +180,7 @@ internal sealed class ExplorerNode : ObservableObject
         NodeKind.Reference or NodeKind.RecipeRevision or NodeKind.Package or NodeKind.PackageRevision => Item!.ToString(),
         NodeKind.Dependency => GraphNode!.CacheItem?.ToString() ?? GraphNode.Reference,
         NodeKind.Profile or NodeKind.InstalledProfile => ProfileName,
+        NodeKind.Remote => Remote!.Name,
         _ => null,
     };
 
@@ -194,6 +200,23 @@ internal sealed class ExplorerNode : ObservableObject
 
     public static ExplorerNode Profile(string name) =>
         new(null, NodeKind.Profile, "profile:" + name, name, KnownMonikers.SettingsFile, null) { ProfileName = name };
+
+    public static ExplorerNode RemoteNode(ConanRemote remote) =>
+        new(null, NodeKind.Remote, "remote:" + remote.Name, remote.Name,
+            remote.Enabled ? KnownMonikers.Cloud : KnownMonikers.CloudStopped, null)
+        {
+            Remote = remote,
+            Detail = RemoteDetail(remote),
+        };
+
+    /// <summary>The log-in state of a remote, and "disabled" if it is disabled.</summary>
+    internal static string RemoteDetail(ConanRemote remote)
+    {
+        var user = remote.User is null
+            ? "anonymous"
+            : remote.Authenticated ? $"logged in as {remote.User}" : $"{remote.User}, not logged in";
+        return remote.Enabled ? user : "disabled, " + user;
+    }
 
     /// <param name="loader">Gets the direct dependencies of the folder. Null if there is no install.</param>
     public static ExplorerNode InstalledProfile(IExplorerNodeOwner owner, string profile, InstalledGraph? installed,
@@ -347,6 +370,7 @@ internal sealed class ExplorerNode : ObservableObject
         Requirement = fresh.Requirement;
         Installed = fresh.Installed;
         ProfileName = fresh.ProfileName;
+        Remote = fresh.Remote;
         Label = fresh.Label;
         Detail = fresh.Detail;
         Icon = fresh.Icon;

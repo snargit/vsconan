@@ -676,6 +676,8 @@ internal sealed class ConanController
                 await SetStatusTextAsync(result.Outcome switch
                 {
                     SyncOutcome.Installed => "Conan: dependencies installed",
+                    SyncOutcome.PartiallyFailed when result.Profiles.FirstOrDefault(r => r.AuthFailure is not null)?.AuthFailure is { } auth =>
+                        $"Conan: {failed} of {result.Profiles.Count} profile(s) failed: {auth.Describe()}",
                     SyncOutcome.PartiallyFailed => $"Conan: {failed} of {result.Profiles.Count} profile(s) failed",
                     SyncOutcome.ConanTooOld => "Conan: workspaces need a newer Conan",
                     _ => "Conan: install skipped",
@@ -907,7 +909,18 @@ internal sealed class ConanController
         {
             _output.WriteLine(profile.Succeeded
                 ? $"  {profile.Profile}: succeeded"
-                : $"  {profile.Profile}: FAILED (exit code {profile.ExitCode})");
+                : profile.AuthFailure is { } auth
+                    ? $"  {profile.Profile}: FAILED (exit code {profile.ExitCode}): {auth.Describe()}"
+                    : $"  {profile.Profile}: FAILED (exit code {profile.ExitCode})");
+        }
+
+        foreach (var remote in result.Profiles
+            .Where(r => !r.Succeeded && r.AuthFailure is { Problem: ConanAuthProblem.LogInNeeded })
+            .Select(r => r.AuthFailure!.Remote)
+            .Distinct(StringComparer.Ordinal))
+        {
+            _output.WriteLine($"To log in to remote '{remote}', run 'conan remote login {remote}' in a terminal, then install again. "
+                + "VsConan runs Conan without a console, so Conan cannot ask for the password here.");
         }
 
         if (result.Profiles.Any(r => r.Succeeded))
