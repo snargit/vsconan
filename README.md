@@ -32,7 +32,7 @@ was deleted), VsConan resumes CMake for it on the next open.
    - **Install** saves the choice per user in `.vs/VsConan/settings.json` and runs step 3.
    - **Not now** resumes CMake without installing anything.
 
-   Either way, the window isn't shown again for that folder. To change the profiles later, use
+   Either way, the window does not show again for that folder. To change the profiles later, use
    **Tools > Conan > Select Profiles...**.
 3. VsConan runs this for each selected profile. **Tools > Conan > Install Dependencies** runs it
    again on demand:
@@ -62,7 +62,7 @@ was deleted), VsConan resumes CMake for it on the next open.
 5. After a folder's first successful install, an info bar offers **Switch to CMake Targets View**.
    This view lists the project's CMake targets in Solution Explorer, which suits a CMake project
    better than the default Folder View. The link runs the CMake package's own view-switch
-   command. If that isn't possible, the Conan output pane explains how to switch with Solution
+   command. If that is not possible, the Conan output pane explains how to switch with Solution
    Explorer's **Switch Views** button.
 
 ### Ordering: Conan runs before CMake configures
@@ -103,14 +103,15 @@ Some cases are best-effort:
 The install is out of date when any of these changes:
 
 - `conanfile.py` or `conanfile.txt`, `conan.lock`, or `conandata.yml` in the project folder
-  (for a workspace, see [Conan workspaces](#conan-workspaces));
-- the Conan home in use, from `CONAN_HOME` or a `.conanrc`;
+  (for a workspace, see [Conan workspaces](#conan-workspaces))
+- the Conan home in use, from `CONAN_HOME` or a `.conanrc`
 - a selected profile, **as Conan resolves it**. The fingerprint uses `conan profile show` output,
-  so editing a profile, or a profile it `include()`s, counts. Editing an unrelated profile, or
-  re-saving one unchanged, doesn't.
+  so a change to a profile, or to a profile that it `include()`s, counts. A change to an
+  unrelated profile does not count, and a profile saved again without changes does not count.
 
-These are checked whenever the folder opens. While it's open, VsConan also watches them: those
-project files, the project's `.conanrc`, and the `profiles` folder of the project's Conan home.
+VsConan examines these items each time the folder opens. While the folder is open, VsConan
+also watches them: those project files, the project's `.conanrc`, and the `profiles` folder of
+the project's Conan home.
 A burst of changes is treated as one, about two seconds after the last. Only a real difference
 counts.
 
@@ -118,7 +119,7 @@ When the install is out of date, an info bar offers **Install now**, or
 **Always install automatically**, which sets `"autoInstallOnChange": true` in the project's
 `.vs/VsConan/settings.json`. With that set, VsConan reinstalls straight away without asking.
 Either way, CMake is paused during the install as usual. If files change during an install,
-they're checked again once it finishes.
+VsConan examines them again when the install finishes.
 
 Conan picks its home from a `.conanrc` (`conan_home=…`) in the working directory or any parent,
 before `CONAN_HOME` and `~/.conan2`. So every `conan` command VsConan runs (profile list, profile
@@ -132,8 +133,8 @@ parent folder changes, the next check (on reopen, or the next watched change) pi
   to the build folder and preset names through `build_folder_vars`. Without `cmake_layout`,
   presets from different profiles would have the same name.
 - The conanfile must use the `CMakeToolchain` and `CMakeDeps` generators.
-- The `compiler.version` in each MSVC profile must match a toolset that's installed (e.g. 194 for
-  VS 2022, 195 for VS 2026). Conan writes that toolset into the preset.
+- The `compiler.version` in each MSVC profile must match a toolset that is installed
+  (for example, 194 for VS 2022, 195 for VS 2026). Conan writes that toolset into the preset.
 
 ### Conan workspaces
 
@@ -149,7 +150,7 @@ each with its own conanfile, in one folder. VsConan manages it in one of two way
 - **Install.** For each selected profile, VsConan runs `conan workspace super-install` in the
   folder, with the same `-pr:h`, `-pr:b`, `-c`, `--build=missing` and `--format=json` arguments
   as `conan install`. The presets come from the workspace's root conanfile.
-- **Conan 2.35 or later.** It's the first release whose workspaces don't need
+- **Conan 2.35 or later.** It is the first release whose workspaces do not need
   `CONAN_WORKSPACE_ENABLE`. With an older Conan, VsConan installs nothing and resumes CMake, and
   the install's outcome is `conanTooOld`. Conan still calls workspaces experimental, and warns so
   in the output.
@@ -194,13 +195,13 @@ date.
 - **Building.** Use **Tools > Conan > Build Workspace**, which appears only for this kind of
   workspace. A package's workspace dependencies must be built before it: as editables, its
   `find_package` finds their headers in their folders and their libraries in their build
-  folders, so until they're built it can't even configure (`Library '...' not found in
-  package`). Visual Studio can't do that itself: **Build > Build All** builds only the package
+  folders, so until they are built it cannot even configure (`Library '...' not found in
+  package`). Visual Studio cannot do that itself: **Build > Build All** builds only the package
   that holds the startup item, and Visual Studio keeps a package's failed configure until the
   folder is reloaded. See [Build Workspace](#build-workspace).
 - **Results.** The status's `kind` is `workspacePerPackage`, and `configurePresets` lists the
-  configurations of all the packages, each name once. There's no `cmakeUsage`: each package has
-  its own.
+  configurations of all the packages, each name once. The status has no `cmakeUsage`, because each
+  package has its own.
 
 #### Build Workspace
 
@@ -227,8 +228,8 @@ first, outside Visual Studio's own build:
    resumes it after. Visual Studio then reloads every package and replaces the configure
    errors from before the dependencies were built.
 
-Once every package has been built, Visual Studio's own builds work for the package you're
-editing. Run Build Workspace again after changing a package that others use, so that they are
+Once every package has been built, Visual Studio's own builds work for the package that you
+edit. Run Build Workspace again after changing a package that others use, so that they are
 rebuilt against it. After an install, the **Conan** pane says that packages need building, and
 while any package has no build files for the selected configuration, the status has a hint
 to run `Conan.BuildWorkspace`.
@@ -247,8 +248,8 @@ Without `compiler.update`, Conan's presets name only the toolset family, such as
 Visual Studio and Conan can then pick different versions of it: Visual Studio configures with
 the version it treats as that toolset's default, and Conan's build environment uses the
 newest. The packages are then built with a different compiler from their Conan dependencies.
-For Build Workspace, it's worse: its build finds the other compiler, and CMake discards the
-package's cache and reconfigures without Conan's toolchain, which fails at the first
+For Build Workspace, the problem is worse: its build finds the other compiler, and CMake
+discards the package's cache and reconfigures without Conan's toolchain, which fails at the first
 `find_package`.
 
 Build Workspace checks for this before it builds each package. If the compilers differ, it
@@ -436,17 +437,21 @@ The tree refreshes after a removal, and after VsConan installs or builds the ope
 
 ## Automation
 
-VsConan's commands have fixed names and accept arguments. So anything that can drive Visual
-Studio through its automation object (`EnvDTE.DTE`) can select profiles, install dependencies
-and read the status, without any UI. That includes scripts, other extensions and MCP servers.
-VsConan doesn't ship an MCP server itself; this section is the contract for writing one.
+VsConan's commands have fixed names and accept arguments. Thus, anything that can control
+Visual Studio through its automation object (`EnvDTE.DTE`) can select profiles, install
+dependencies, build a workspace and read the status, without a dialog. Scripts, other extensions
+and MCP servers can do this. Only `Conan.LogIn` opens a dialog, because only a person can type a
+password.
+
+VsConan does not include an MCP server. This section is the contract for an MCP server or
+another tool that uses VsConan's commands.
 
 ### Commands
 
 | Command | Arguments | Effect |
 | --- | --- | --- |
 | `Conan.ShowStatus` | `[/id:<token>]` | Reports the folder's status: selected profiles, whether the last install is up to date, whether CMake is paused, the `conan-*` configure presets, and `conan profile list`. Also prints it to the **Conan** output pane. |
-| `Conan.SelectProfiles` | `<host profile>... [/build:<profile>] [/id:<token>]` | Saves the profiles to install, checked against `conan profile list`. It doesn't install; run `Conan.InstallDependencies` next. |
+| `Conan.SelectProfiles` | `<host profile>... [/build:<profile>] [/id:<token>]` | Saves the profiles to install, checked against `conan profile list`. It does not install. Run `Conan.InstallDependencies` next. |
 | `Conan.InstallDependencies` | `[/force] [/id:<token>]` | Runs the installs for the saved profiles and writes `CMakeUserPresets.json`. Visual Studio then configures. `/force` reinstalls even if nothing has changed. |
 | `Conan.BuildWorkspace` | `[/preset:<configure preset>] [/id:<token>]` | For a `workspacePerPackage` folder only: installs if out of date, then builds every package, dependencies first (see [Build Workspace](#build-workspace)). Without `/preset`, it builds the configuration selected in Visual Studio, or the only one. |
 | `Conan.LogIn` | `<remote> [/id:<token>]` | Opens the log-in dialog for the remote (see [Remotes](#remotes)), and waits until the user closes the dialog. The user types the password into the dialog, and the result never has the password. This command is not on a menu. |
@@ -467,7 +472,7 @@ The commands are only enabled while the open folder is one VsConan manages. That
 folder opened with **File > Open > Folder** whose root has a conanfile and a `CMakeLists.txt`, or a
 Conan workspace file.
 Otherwise `ExecuteCommand` fails with "Command ... is not available". `ExecuteCommand` also
-can't run while a modal dialog is open, such as VsConan's first-run window. Right after a folder opens, VsConan may not
+cannot run while a modal dialog is open, such as VsConan's first-run window. Right after a folder opens, VsConan may not
 have loaded yet, so `ExecuteCommand` can report the command as unavailable for a few seconds.
 Callers should retry that error, and also `RPC_E_CALL_REJECTED` (Visual Studio busy).
 While the log-in dialog of `Conan.LogIn` is open, its result stays `running`, and
@@ -475,7 +480,7 @@ While the log-in dialog of `Conan.LogIn` is open, its result stays `running`, an
 
 ### Results
 
-Visual Studio commands can't return values, and installs take a while. So each command run with
+Visual Studio commands cannot return values, and installs can take a long time. So each command run with
 arguments writes `<folder>/.vs/VsConan/command-result.json`. It writes the file when the command
 starts, and again when it finishes:
 
@@ -497,12 +502,12 @@ starts, and again when it finishes:
 }
 ```
 
-- `state` is `running`, then `succeeded` or `failed`. When it's `failed`, `error` holds a message
+- `state` is `running`, then `succeeded` or `failed`. When it is `failed`, `error` holds a message
   meant for the caller, such as `Unknown Conan profile(s): clang. Available profiles: default, debug.`
 - `id` echoes `/id:<token>`. `command-result.json` holds only the most recent command's result,
-  so poll until both `id` matches your token and `state` isn't `running`. A request whose token
+  so poll until both `id` matches your token and `state` is not `running`. A request whose token
   is letters, digits, `-` and `_` (up to 64 characters) also gets its own file,
-  `<folder>/.vs/VsConan/command-results/<token>.json`, which other callers' commands don't
+  `<folder>/.vs/VsConan/command-results/<token>.json`, which other callers' commands do not
   overwrite. Poll that one if several callers may run commands at the same time. Files older
   than a day are deleted.
 - `result` depends on the command:
@@ -554,14 +559,14 @@ starts, and again when it finishes:
 - All these results can have `hints`: a list of next steps, written for the caller and naming
   VsConan's commands. For example, a hint might say to run `Conan.SelectProfiles` because none
   are selected, or that the conanfile needs `cmake_layout`. Some say to ask the user first, for
-  example before deleting a hand-written `CMakeUserPresets.json`. `hints` is left out when there's
+  example before deleting a hand-written `CMakeUserPresets.json`. `hints` is left out when there is
   nothing to do. An agent can pass the hints on, or act on them, without knowing VsConan's rules
   itself.
 
 Each command also writes a one-line summary to the **Conan** output pane. Automated commands
-don't bring the pane forward. `Conan.InstallDependencies` and `Conan.BuildWorkspace` wait for an
-install or build that's already running (for example, an install started because the conanfile
-changed) and then run. An install that's triggered by a change during a workspace build waits
+do not bring the pane forward. `Conan.InstallDependencies` and `Conan.BuildWorkspace` wait for an
+install or build that is already running (for example, an install started because the conanfile
+changed) and then run. An install that a change starts during a workspace build waits
 until the build finishes.
 
 ### Unattended Visual Studio
@@ -576,7 +581,7 @@ bars:
   installs when it opens.
 - When the Conan inputs change, the dependencies are reinstalled straight away, as with
   **Always install automatically**.
-- The **Switch to CMake Targets View** offer isn't made.
+- VsConan does not offer **Switch to CMake Targets View**.
 - If a remote needs a log-in, VsConan shows no log-in info bar, and **Log In...** does not open
   the log-in dialog. The install result reports the remote in `authentication`. `Conan.LogIn`
   fails, and its hint tells the caller to ask the user to log in in a terminal.
@@ -681,11 +686,11 @@ How the build is set up:
 
 - **BuildTools version.** The project uses `Microsoft.VSSDK.BuildTools` 17.x under VS 2022 and
   18.x under VS 2026. The deploy tasks load the building Visual Studio's own assemblies, so a
-  single version can't deploy to both.
+  single version cannot deploy to both.
 - **Explicit SDK imports.** The 17.x tools need their targets imported after the .NET SDK's.
-  That's why `VsConan.csproj` imports `Sdk.props`/`Sdk.targets` explicitly instead of using
+  Thus, `VsConan.csproj` imports `Sdk.props`/`Sdk.targets` explicitly instead of using
   `<Project Sdk=...>`.
-- **Deployment.** Command-line builds only produce the `.vsix`; they never deploy it.
+- **Deployment.** Command-line builds only produce the `.vsix`. They never deploy it.
 
 If deployment fails with `VSSDK1031: Extension '...' could not be found`, the experimental
 instance is stale. Reset it from a Developer Command Prompt for that Visual Studio, then press F5
@@ -725,5 +730,5 @@ git push origin v0.2.0
 ```
 
 Tags must be `vMAJOR.MINOR.PATCH`. VSIX versions are purely numeric, so pre-release suffixes like
-`-beta` are rejected. The versions in the source tree (`0.1.0`) are only used for local builds;
-releases take their version from the tag.
+`-beta` are rejected. The versions in the source tree (`0.1.0`) are only used for local builds.
+Releases take their version from the tag.
