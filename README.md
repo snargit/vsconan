@@ -42,9 +42,15 @@ was deleted), VsConan resumes CMake for it on the next open.
          -c tools.cmake.cmake_layout:build_folder_vars=['const.<profile>']
          -c tools.cmake.cmaketoolchain:generator=Ninja
          -c tools.cmake.cmaketoolchain:user_presets=
+         -cc core:non_interactive=True
    ```
 
    Output goes to the **Conan** pane of the Output window.
+
+   VsConan runs Conan without a console, so Conan cannot ask for a user name or a password.
+   The `core:non_interactive` setting makes Conan stop with an error instead of a prompt that
+   nobody can answer. If a remote needs a log-in, the install fails, and an info bar shows
+   **Log In...** (see [Remotes](#remotes)).
 4. Each install writes that profile's `CMakePresets.json`. VsConan rewrites its `toolchainFile`
    as `${sourceDir}/.../conan_toolchain.cmake`. Since Conan 2.3 that path is relative to the build
    folder, and CMake caches it as written. Visual Studio then reports "The toolchain file has
@@ -255,15 +261,16 @@ source.
 
 ## Conan Explorer
 
-The **Conan Explorer** window shows the Conan packages of the open folder, the Conan profiles
-and the packages in Conan's local cache. To open the window, select **View > Other Windows >
-Conan Explorer** or **Tools > Conan > Conan Explorer**. The window does not need an open folder.
+The **Conan Explorer** window shows the Conan packages of the open folder, the Conan profiles,
+the Conan remotes and the packages in Conan's local cache. To open the window, select
+**View > Other Windows > Conan Explorer** or **Tools > Conan > Conan Explorer**. The window does not need an open folder.
 
-The tree has three groups:
+The tree has four groups:
 
 - **This Folder**: the dependencies of the open folder, for each host profile. This group is
   available only when the open folder is a Conan project.
 - **Profiles**: the profiles in the Conan home.
+- **Remotes**: the remotes in the Conan home, and the log-in state of each remote.
 - **Local Cache**: the packages in Conan's local cache.
 
 Conan runs in the open folder, as for the other commands, so a `.conanrc` in the folder selects
@@ -319,6 +326,59 @@ requirements and the configuration.
 To open a profile in the editor, double-click the profile, or select the profile and push
 Enter.
 
+### Remotes
+
+Remotes has an item for each remote that `conan remote list` shows. Each item shows the log-in
+state of the remote, for example `logged in as alice`, `alice, not logged in` or `anonymous`.
+A disabled remote has a different icon, and its item also shows `disabled`.
+
+The details pane shows the URL, the settings of the remote and the log-in state. It shows a
+warning if the URL uses `http`, or if Conan does not verify the certificate of the server. The
+pane never shows a password or a token. Conan does not report them, and VsConan removes a user
+name and a password from a URL before it shows the URL.
+
+To log in to a remote:
+
+1. In Conan Explorer, right-click the remote and select **Log In...**.
+2. Make sure that the URL in the dialog is the URL of the correct server.
+3. Type your user name.
+4. Type your password, or an access token from the server.
+5. Select **Log In**.
+6. If the dialog shows that the remote rejected the user name or the password, do steps 3 to 5 again.
+
+After a successful log-in, the dialog closes, and Conan Explorer shows the new log-in state.
+Conan keeps a token for the remote in the Conan home, and uses this token for the installs that
+follow.
+
+To log out of a remote, right-click the remote and select **Log Out...**. Then select **OK** to
+confirm. Conan deletes its token for the remote.
+
+> **CAUTION:** Do not use your account password for a remote whose URL starts with `http://`.
+> Conan sends the password to this server without encryption, and other persons on the network
+> can read it.
+
+If the server can give you an access token, use the token instead of your account password. You
+can then delete the token on the server, and you do not have to change your password.
+
+If a remote stops an install because it needs a log-in, an info bar shows **Log In...**. This
+link opens the same dialog. After a successful log-in, an info bar shows **Install Again**,
+which installs the dependencies of the folder again.
+
+VsConan keeps the password secret:
+
+- VsConan does not keep the password. When you select **Log In**, VsConan runs
+  `conan remote login` and gives the password to Conan in the `CONAN_PASSWORD_<REMOTE>`
+  environment variable of this one process.
+- The password is not on a command line, in the **Conan** output pane, in an automation result
+  or in a file. If Conan writes the password in its log, the output pane shows `******`.
+- Agents and other tools can open the dialog through Visual Studio automation, with
+  `Conan.LogIn` (see [Commands](#commands)). But they cannot read the password, because UI
+  automation does not give the text of a password box.
+
+> **Note:** Conan uses the credentials in `credentials.json` and in the `auth_remote.py` plug-in
+> of the Conan home before a password from the environment. If one of these files is in the
+> Conan home, the log-in dialog shows a note.
+
 ### Local Cache
 
 Local Cache has five levels:
@@ -357,6 +417,8 @@ Ctrl+click and Shift+click.
 | **Copy Folder Path** | Copies the path of the same folder. |
 | **Copy Reference** (Ctrl+C) | Copies the full references of the selected items, one on each line (for example `fmt/11.0.2#<revision>:<package ID>`). For profiles, the command is **Copy Name**, and it copies the names of the profiles. |
 | **Remove from Cache...** (Delete) | Removes the selected items from the cache with `conan remove <item> -c`. This command is available only for items in Local Cache. |
+| **Log In...** | Opens the log-in dialog for the selected remote (see [Remotes](#remotes)). This command is available only on the context menu of a remote. |
+| **Log Out...** | Deletes the token that Conan keeps for the selected remote, after you confirm. This command is available only for a remote that has a user. |
 
 **Remove from Cache...** asks you to confirm one time for all the selected items:
 
@@ -387,14 +449,17 @@ VsConan doesn't ship an MCP server itself; this section is the contract for writ
 | `Conan.SelectProfiles` | `<host profile>... [/build:<profile>] [/id:<token>]` | Saves the profiles to install, checked against `conan profile list`. It doesn't install; run `Conan.InstallDependencies` next. |
 | `Conan.InstallDependencies` | `[/force] [/id:<token>]` | Runs the installs for the saved profiles and writes `CMakeUserPresets.json`. Visual Studio then configures. `/force` reinstalls even if nothing has changed. |
 | `Conan.BuildWorkspace` | `[/preset:<configure preset>] [/id:<token>]` | For a `workspacePerPackage` folder only: installs if out of date, then builds every package, dependencies first (see [Build Workspace](#build-workspace)). Without `/preset`, it builds the configuration selected in Visual Studio, or the only one. |
+| `Conan.LogIn` | `<remote> [/id:<token>]` | Opens the log-in dialog for the remote (see [Remotes](#remotes)), and waits until the user closes the dialog. The user types the password into the dialog, and the result never has the password. This command is not on a menu. |
 
 Argument syntax:
 
 - Host profiles are separated by spaces or commas. Switches start with `/`, and unknown switches
   are reported as errors.
+- For `Conan.LogIn`, the one word that is not a switch is the name of the remote.
 - **Any** argument switches the command to automation mode: no dialogs, and the outcome goes to
   the result file. To run `Conan.InstallDependencies` or `Conan.ShowStatus` with nothing else
-  to say, pass `/id:<token>`.
+  to say, pass `/id:<token>`. `Conan.LogIn` is different: it always opens the log-in dialog,
+  because only a person can type the password.
 - Without arguments, `Conan.InstallDependencies`, `Conan.SelectProfiles` and
   `Conan.BuildWorkspace` behave exactly like the **Tools > Conan** menu items, dialogs included.
 
@@ -405,6 +470,8 @@ Otherwise `ExecuteCommand` fails with "Command ... is not available". `ExecuteCo
 can't run while a modal dialog is open, such as VsConan's first-run window. Right after a folder opens, VsConan may not
 have loaded yet, so `ExecuteCommand` can report the command as unavailable for a few seconds.
 Callers should retry that error, and also `RPC_E_CALL_REJECTED` (Visual Studio busy).
+While the log-in dialog of `Conan.LogIn` is open, its result stays `running`, and
+`ExecuteCommand` cannot run other commands.
 
 ### Results
 
@@ -453,6 +520,13 @@ starts, and again when it finishes:
     `configurePresets` and `cmakeUsage`. A failed profile also has `errorOutput`: the last
     lines of Conan's output, which is where Conan reports the error. The full log is in the
     **Conan** output pane.
+    If a remote stopped the install of a profile, the profile also has `authentication`, with
+    `remote` (the name of the remote) and `problem`. The problem is `logInNeeded`,
+    `wrongCredentials` (the remote rejected credentials that Conan got from the environment or
+    from a file) or `permissionDenied`. For `permissionDenied`, `user` is the user that the
+    remote rejected, if Conan reports it. A result never has a password or a token. The hints
+    tell the caller to run `Conan.LogIn` or to ask the user to log in through Visual Studio,
+    and never to ask for a password.
   - `Conan.BuildWorkspace` gives a **build report**: `configurePreset`, `install` (the install
     report of the install it ran first, usually `upToDate`) and `packages`, in build order. Each
     package has `folder` (relative to the workspace), `outcome` (`built`, `failed`, `notBuilt`
@@ -463,6 +537,11 @@ starts, and again when it finishes:
     cache) and `buildCompiler` (in Conan's build environment), and a hint names the profile
     settings that fix it (see [Several MSVC versions](#several-msvc-versions)).
     If a package fails, `state` is `failed`, and the build report is still in `result`.
+  - `Conan.LogIn` gives a **log-in report**: `remote`, `outcome` (`loggedIn`) and `user` (the
+    user that Conan has for the remote). If the user closes the dialog without a log-in,
+    `state` is `failed`, and `outcome` is `cancelled`. If Conan has no remote with that name,
+    `state` is `failed`, and `error` gives the names of the remotes. A log-in report never has
+    a password or a token.
 - `cmakeUsage`, in both kinds of result, gives the `findPackages` names and link `targets` of
   each selected host profile's direct dependencies, as CMakeDeps lists them:
   - These are the names the recipes define, which often differ from the package names.
@@ -498,6 +577,9 @@ bars:
 - When the Conan inputs change, the dependencies are reinstalled straight away, as with
   **Always install automatically**.
 - The **Switch to CMake Targets View** offer isn't made.
+- If a remote needs a log-in, VsConan shows no log-in info bar, and **Log In...** does not open
+  the log-in dialog. The install result reports the remote in `authentication`. `Conan.LogIn`
+  fails, and its hint tells the caller to ask the user to log in in a terminal.
 
 ### Example
 
@@ -523,6 +605,7 @@ Invoke-Conan 'Conan.ShowStatus' ''
 Invoke-Conan 'Conan.SelectProfiles' 'default debug /build:default'
 Invoke-Conan 'Conan.InstallDependencies' ''
 Invoke-Conan 'Conan.BuildWorkspace' '/preset:conan-default-release'   # workspacePerPackage only
+Invoke-Conan 'Conan.LogIn' 'mycompany'   # waits until the user closes the log-in dialog
 ```
 
 `GetActiveObject` returns whichever instance of that Visual Studio version registered first. To
@@ -533,8 +616,9 @@ Running Object Table. MCP servers that work with several instances need to do th
 
 [`skills/vsconan`](skills/vsconan/SKILL.md) is an [Agent Skill](https://agentskills.io) that
 teaches a coding agent to work with VsConan. It covers adding a dependency end to end, the rules
-a conanfile must follow, profiles, which files not to edit, reading results and hints, and
-unattended Visual Studio. Agents that support skills load it when a task touches a VsConan
+a conanfile must follow, profiles, remotes that need a log-in, which files not to edit, reading
+results and hints, and unattended Visual Studio. The skill tells the agent never to ask for a
+password. Agents that support skills load it when a task touches a VsConan
 folder.
 
 If the agent has no tools that run VsConan's commands, it uses the skill's

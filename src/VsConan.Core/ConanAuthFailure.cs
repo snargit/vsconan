@@ -30,6 +30,10 @@ public sealed class ConanAuthFailure
     private static readonly Regex AuthenticationError = new(
         @"Authentication error in remote '(?<remote>[^']+)'", RegexOptions.CultureInvariant);
 
+    // conan remote login with a wrong password (Conan 2.35).
+    private static readonly Regex WrongUserOrPassword = new(
+        @"Wrong user or password\. \[Remote: (?<remote>[^\]]+)\]", RegexOptions.CultureInvariant);
+
     private static readonly Regex PermissionDenied = new(
         @"Permission denied for user: '(?<user>[^']*)'.*\[Remote: (?<remote>[^\]]+)\]", RegexOptions.CultureInvariant);
 
@@ -87,7 +91,7 @@ public sealed class ConanAuthFailure
             {
                 found = new ConanAuthFailure(match.Groups["remote"].Value.Trim(), ConanAuthProblem.LogInNeeded);
             }
-            else if ((match = AuthenticationError.Match(text)).Success)
+            else if ((match = AuthenticationError.Match(text)).Success || (match = WrongUserOrPassword.Match(text)).Success)
             {
                 found = new ConanAuthFailure(match.Groups["remote"].Value.Trim(), ConanAuthProblem.WrongCredentials);
             }

@@ -4,7 +4,6 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.VisualStudio.PlatformUI;
-using Microsoft.VisualStudio.Shell;
 using VsConan.Core;
 
 namespace VsConan;
@@ -28,7 +27,7 @@ internal sealed class ProfileSelectionDialog : DialogWindow
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         HasMinimizeButton = false;
         HasMaximizeButton = false;
-        UseVsTheme();
+        DialogTheme.Apply(this);
 
         var panel = new StackPanel { Margin = new Thickness(12) };
         if (firstRunProject is not null)
@@ -111,27 +110,4 @@ internal sealed class ProfileSelectionDialog : DialogWindow
     };
 
     private bool AnySelected() => _hostProfiles.Any(c => c.IsChecked == true);
-
-    /// <summary>
-    /// Follows the VS colour theme (e.g. dark mode). These are references to VS's own dialog
-    /// resources, so the dialog also updates if the theme changes while it's open.
-    /// </summary>
-    private void UseVsTheme()
-    {
-        SetResourceReference(BackgroundProperty, ThemedDialogColors.WindowPanelBrushKey);
-        SetResourceReference(ForegroundProperty, ThemedDialogColors.WindowPanelTextBrushKey);
-
-        UseThemedStyle(typeof(Button), VsResourceKeys.ThemedDialogButtonStyleKey);
-        UseThemedStyle(typeof(CheckBox), VsResourceKeys.ThemedDialogCheckBoxStyleKey);
-        UseThemedStyle(typeof(ComboBox), VsResourceKeys.ThemedDialogComboBoxStyleKey);
-    }
-
-    /// <summary>Makes VS's themed style the implicit style for <paramref name="controlType"/> within this dialog.</summary>
-    private void UseThemedStyle(Type controlType, object styleKey)
-    {
-        if (TryFindResource(styleKey) is Style style)
-        {
-            Resources[controlType] = style;
-        }
-    }
 }

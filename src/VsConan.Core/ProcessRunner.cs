@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -29,15 +31,21 @@ internal static class ProcessRunner
     /// <paramref name="streamStandardOutput"/> is false, are passed to <paramref name="onOutput"/>
     /// (on a background thread). stdout is also returned so callers can parse it.
     /// </summary>
+    /// <param name="environment">
+    /// Variables to add to the environment of the process only. If they cannot be set, the method
+    /// throws an <see cref="InvalidOperationException"/> and does not start the process.
+    /// </param>
     public static Task<ProcessResult> RunAsync(
         string fileName,
         IEnumerable<string> arguments,
         string? workingDirectory,
         Action<string>? onOutput,
         CancellationToken cancellationToken,
-        bool streamStandardOutput = true) =>
+        bool streamStandardOutput = true,
+        IReadOnlyDictionary<string, string>? environment = null) =>
         RunCommandLineAsync(
-            fileName, string.Join(" ", arguments.Select(QuoteArgument)), workingDirectory, onOutput, cancellationToken, streamStandardOutput);
+            fileName, string.Join(" ", arguments.Select(QuoteArgument)), workingDirectory, onOutput, cancellationToken, streamStandardOutput,
+            environment);
 
     /// <summary>
     /// <see cref="RunAsync"/> with the command line as it is, for programs that don't parse it by the
@@ -49,20 +57,26 @@ internal static class ProcessRunner
         string? workingDirectory,
         Action<string>? onOutput,
         CancellationToken cancellationToken,
-        bool streamStandardOutput = true)
+        bool streamStandardOutput = true,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         var startInfo = CreateStartInfo(fileName, commandLine, workingDirectory);
-        try
+        if (Environment(startInfo) is { } variables)
         {
-            startInfo.EnvironmentVariables["NO_COLOR"] = "1";
-            startInfo.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            variables["NO_COLOR"] = "1";
+            variables["PYTHONIOENCODING"] = "utf-8";
+            if (environment is not null)
+            {
+                foreach (var pair in environment) variables[pair.Key] = pair.Value;
+            }
         }
-        catch (ArgumentException)
+        else if (environment is not null)
         {
-            // The environment has names differing only in case (e.g. HTTPS_PROXY and https_proxy, when
-            // VS was started from a Unix-style shell), which .NET Framework's case-insensitive table
-            // rejects. The getter keeps the half-built table, so start over without touching the
-            // environment: conan then inherits it unchanged, and its output isn't a TTY anyway.
+            throw new InvalidOperationException("VsConan cannot set the environment of the process.");
+        }
+        else
+        {
+            // Conan inherits the environment unchanged. Its output is not a TTY, so it has no colours anyway.
             startInfo = CreateStartInfo(fileName, commandLine, workingDirectory);
         }
 
@@ -111,6 +125,43 @@ internal static class ProcessRunner
             var exitCode = await exited.Task.ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             lock (stdout) return new ProcessResult(exitCode, stdout.ToString());
+        }
+    }
+
+    /// <summary>
+    /// The environment table of <paramref name="startInfo"/>, or null if it cannot be made.
+    /// </summary>
+    /// <remarks>
+    /// The environment can have names that differ only in case (for example HTTPS_PROXY and
+    /// https_proxy, when Visual Studio starts from a Unix-style shell). The table is case-insensitive,
+    /// so its getter throws at the second name, and keeps the table that it made before the throw.
+    /// This method then adds the remaining variables, and keeps the first of each pair. On Windows a
+    /// process sees only one of the pair anyway.
+    /// </remarks>
+    internal static StringDictionary? Environment(ProcessStartInfo startInfo)
+    {
+        try
+        {
+            return startInfo.EnvironmentVariables;
+        }
+        catch (ArgumentException)
+        {
+        }
+
+        try
+        {
+            var table = startInfo.EnvironmentVariables;
+            foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
+            {
+                var name = (string)entry.Key;
+                if (!table.ContainsKey(name)) table[name] = (string?)entry.Value;
+            }
+
+            return table;
+        }
+        catch (ArgumentException)
+        {
+            return null;
         }
     }
 

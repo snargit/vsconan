@@ -26,11 +26,16 @@ Works in Windows PowerShell 5.1 and PowerShell 7.
 
 .EXAMPLE
 .\Invoke-VsConan.ps1 BuildWorkspace -Preset conan-default-release
+
+.EXAMPLE
+.\Invoke-VsConan.ps1 LogIn -Remote mycompany
+Opens the log-in dialog in Visual Studio, and waits until the user closes it. The user types the
+password into the dialog: the result never has it.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('ShowStatus', 'SelectProfiles', 'InstallDependencies', 'BuildWorkspace')]
+    [ValidateSet('ShowStatus', 'SelectProfiles', 'InstallDependencies', 'BuildWorkspace', 'LogIn')]
     [string] $Command,
 
     # The folder open in Visual Studio; default: the current directory.
@@ -47,6 +52,9 @@ param(
 
     # BuildWorkspace: the configure preset to build; omit for the one selected in Visual Studio.
     [string] $Preset,
+
+    # LogIn: the remote to log in to (authentication.remote in an install report).
+    [string] $Remote,
 
     # Most seconds to wait for the command to finish (installs that build packages, and builds, take long).
     [int] $TimeoutSeconds = 1800
@@ -178,6 +186,10 @@ if ($Command -eq 'InstallDependencies' -and $Force) {
 if ($Command -eq 'BuildWorkspace' -and $Preset) {
     if ($Preset.Trim() -match '\s') { Fail "Not a configure preset name: '$Preset'." }
     $arguments += "/preset:$($Preset.Trim())"
+}
+if ($Command -eq 'LogIn') {
+    if (-not $Remote -or $Remote.Trim() -match '^/|[\s,]') { Fail 'Pass -Remote with the name of one remote.' }
+    $arguments += $Remote.Trim()
 }
 $id = [guid]::NewGuid().ToString('N')
 $arguments += "/id:$id"

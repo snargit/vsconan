@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio;
+using Microsoft.VisualStudio.Imaging;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
 using Microsoft.VisualStudio.Threading;
@@ -39,6 +40,9 @@ internal sealed class ConanController
     private int _recheckAfterInstall;
     /// <summary>Set while the out-of-date info bar is showing, so changes don't stack info bars.</summary>
     private int _prompting;
+    // For each remote that stopped an install: the log-in info bar, and the folder to install again.
+    // The bar is null while it opens, and while the log-in dialog from it is open. Main thread only.
+    private readonly Dictionary<string, (ActionInfoBar? Bar, ConanProject Project)> _logInPrompts = new(StringComparer.Ordinal);
 
     public ConanController(AsyncPackage package, ConanOutputPane output)
     {
@@ -63,9 +67,32 @@ internal sealed class ConanController
 
     /// <summary>
     /// Raised (on any thread) when an install or build ends, because Conan can have added packages
-    /// to the cache.
+    /// to the cache, and when the user logs in to a remote or logs out.
     /// </summary>
     public event Action? CacheMayHaveChanged;
+
+    /// <summary>The user logged out of a remote, so Conan Explorer shows the new state.</summary>
+    public void OnRemoteLogInChanged() => CacheMayHaveChanged?.Invoke();
+
+    /// <summary>
+    /// The user logged in to <paramref name="remote"/>. If the remote stopped an install, the log-in
+    /// info bar closes. Then, if <paramref name="offerInstall"/>, an info bar offers to install again.
+    /// </summary>
+    /// <param name="offerInstall">False after Conan.LogIn: the caller installs again itself.</param>
+    public async Task OnLoggedInAsync(string remote, bool offerInstall = true)
+    {
+        OnRemoteLogInChanged();
+        await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (!_logInPrompts.TryGetValue(remote, out var prompt)) return;
+        _logInPrompts.Remove(remote);
+        prompt.Bar?.Close();
+        if (!offerInstall) return;
+        await ActionInfoBar.ShowAsync(
+            _package,
+            $"Logged in to remote '{remote}'.",
+            KnownMonikers.StatusOK,
+            new (string, Action)[] { ("Install Again", () => InstallAgain(prompt.Project)) });
+    }
 
     /// <summary>Conan, run in the project folder so Conan honours a .conanrc there (see <see cref="ConanCli"/>).</summary>
     private static ConanCli Cli(ConanProject project) => new(ConanExecutable, project.RootDirectory);
@@ -218,6 +245,14 @@ internal sealed class ConanController
             ? RunAutomationAsync("Conan.BuildWorkspace", arguments!, AutomateBuildWorkspaceAsync)
             : BuildWorkspaceInteractiveAsync();
 
+    /// <summary>
+    /// Conan.LogIn &lt;remote&gt;: opens the log-in dialog for the remote, and reports to
+    /// <see cref="CommandResult"/> when the dialog closes. The user types the password into the
+    /// dialog, so the caller never gets it. Automation only: it is never visible on a menu.
+    /// </summary>
+    public Task LogInAsync(string? arguments) =>
+        RunAutomationAsync("Conan.LogIn", arguments ?? string.Empty, AutomateLogInAsync);
+
     private static bool IsAutomation(string? arguments) => !string.IsNullOrWhiteSpace(arguments);
 
     private async Task InstallInteractiveAsync(CancellationToken cancellationToken)
@@ -351,6 +386,30 @@ internal sealed class ConanController
         state.Save(project.RootDirectory);
 
         return await ProjectStatus.CreateAsync(project, cli, available, _folderSession.Token, Installing);
+    }
+
+    private async Task<object> AutomateLogInAsync(ConanProject project, AutomationArguments arguments)
+    {
+        if (arguments.Words.Count != 1)
+        {
+            throw new AutomationException("Pass the name of one remote, for example Conan.LogIn conancenter. Conan Explorer lists the remotes.");
+        }
+
+        var remote = arguments.Words[0];
+        var outcome = await RemoteLogIn.ShowDialogAsync(_package, _output, Cli(project), remote);
+        switch (outcome.Status)
+        {
+            case LogInStatus.LoggedIn:
+                await OnLoggedInAsync(remote, offerInstall: false);
+                return LogInReport.LoggedIn(remote, outcome.User);
+            case LogInStatus.Cancelled:
+                var cancelled = LogInReport.Cancelled(remote);
+                throw new AutomationException($"The user closed the log-in dialog for remote '{remote}' without a log-in.", cancelled);
+            case LogInStatus.Unattended:
+                throw new AutomationException(CallerHints.LogInUnattended(remote));
+            default:
+                throw new AutomationException(outcome.Message!);
+        }
     }
 
     private async Task<object> AutomateInstallAsync(ConanProject project, AutomationArguments arguments)
@@ -662,6 +721,7 @@ internal sealed class ConanController
                 ? await new DependencySync(cli).RunAsync(project, settings, force: true, _output.WriteLine, cancellationToken)
                 : UpToDate(project);
             ReportResult(result);
+            await OfferLogInAsync(project, result);
             await OfferTargetsViewOnceAsync(project, result);
 
             if (willInstall && project.BuildsPackagesSeparately && result.Profiles.Any(r => r.Succeeded))
@@ -914,12 +974,10 @@ internal sealed class ConanController
                     : $"  {profile.Profile}: FAILED (exit code {profile.ExitCode})");
         }
 
-        foreach (var remote in result.Profiles
-            .Where(r => !r.Succeeded && r.AuthFailure is { Problem: ConanAuthProblem.LogInNeeded })
-            .Select(r => r.AuthFailure!.Remote)
-            .Distinct(StringComparer.Ordinal))
+        foreach (var auth in AuthFailures(result))
         {
-            _output.WriteLine($"To log in to remote '{remote}', run 'conan remote login {remote}' in a terminal, then install again. "
+            _output.WriteLine($"To log in to remote '{auth.Remote}', select Log In on the info bar, or right-click the remote in "
+                + "Conan Explorer (View > Other Windows > Conan Explorer) and select Log In. Then install again. "
                 + "VsConan runs Conan without a console, so Conan cannot ask for the password here.");
         }
 
@@ -929,6 +987,86 @@ internal sealed class ConanController
                 + "from the toolbar to configure and build.");
         }
     }
+
+    /// <summary>The first authentication failure for each remote that stopped an install of a profile.</summary>
+    private static IEnumerable<ConanAuthFailure> AuthFailures(SyncResult result) => result.Profiles
+        .Where(r => !r.Succeeded && r.AuthFailure is not null)
+        .Select(r => r.AuthFailure!)
+        .GroupBy(auth => auth.Remote, StringComparer.Ordinal)
+        .Select(group => group.First());
+
+    /// <summary>
+    /// After a remote stopped an install, shows an info bar with a link to the log-in dialog. The
+    /// info bar does not open the dialog itself, also after an install that automation started.
+    /// One info bar at a time for each remote.
+    /// </summary>
+    private async Task OfferLogInAsync(ConanProject project, SyncResult result)
+    {
+        if (Unattended.IsSet()) return;
+
+        await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
+        foreach (var auth in AuthFailures(result))
+        {
+            var remote = auth.Remote;
+            if (_logInPrompts.ContainsKey(remote)) continue;
+            _logInPrompts[remote] = (null, project);
+
+            ActionInfoBar? bar = null;
+            void Closed()
+            {
+                if (_logInPrompts.TryGetValue(remote, out var prompt) && prompt.Bar == bar) _logInPrompts.Remove(remote);
+            }
+
+            bar = await ActionInfoBar.ShowAsync(
+                _package,
+                $"Conan could not install the dependencies: {auth.Describe()}.",
+                KnownMonikers.StatusWarning,
+                new (string, Action)[] { ("Log In...", () => LogIn(project, remote)) },
+                Closed);
+            if (bar is null)
+            {
+                _logInPrompts.Remove(remote);
+            }
+            else if (_logInPrompts.ContainsKey(remote))
+            {
+                _logInPrompts[remote] = (bar, project);
+            }
+        }
+    }
+
+    /// <summary>The Log In link on the info bar. The click closed the info bar.</summary>
+    private void LogIn(ConanProject project, string remote)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        // Keep an entry while the dialog is open, so that a log-in offers to install again.
+        _logInPrompts[remote] = (null, project);
+        _package.JoinableTaskFactory.RunAsync(async () =>
+        {
+            if (await RemoteLogIn.LogInAsync(_package, _output, Cli(project), remote))
+            {
+                await OnLoggedInAsync(remote);
+                return;
+            }
+
+            await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (_logInPrompts.TryGetValue(remote, out var prompt) && prompt.Bar is null) _logInPrompts.Remove(remote);
+        }).FileAndForget("VsConan/LogIn");
+    }
+
+    /// <summary>Installs the folder again, if it is still open.</summary>
+    private void InstallAgain(ConanProject project) => _package.JoinableTaskFactory.RunAsync(async () =>
+    {
+        // The menu commands give the folder with a final separator, and the folder events without one.
+        static string Key(string folder) => Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (ConanProject.Find(_openFolder) is not { } current
+            || !string.Equals(Key(current.RootDirectory), Key(project.RootDirectory), StringComparison.OrdinalIgnoreCase))
+        {
+            _output.WriteLine($"VsConan did not install again, because the folder '{project.RootDirectory}' is not open.");
+            return;
+        }
+
+        await SyncAsync(current, VsConanSettings.Load(current.RootDirectory), force: true);
+    }).FileAndForget("VsConan/InstallAgain");
 
     private void ReportException(Exception ex)
     {

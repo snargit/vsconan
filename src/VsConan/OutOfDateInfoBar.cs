@@ -1,36 +1,33 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Imaging;
+using Microsoft.VisualStudio.Imaging.Interop;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
-using Task = System.Threading.Tasks.Task;
 
 namespace VsConan;
 
 /// <summary>
-/// Info bar shown when a watched Conan input changed and the install is out of date: offers to
-/// reinstall now, or always (sets autoInstallOnChange in the project's VsConan settings).
+/// An info bar in the main window, with a message and links. A click on a link closes the info bar
+/// and does the action of the link.
 /// </summary>
-internal sealed class OutOfDateInfoBar : IVsInfoBarUIEvents
+internal sealed class ActionInfoBar : IVsInfoBarUIEvents
 {
-    private const string InstallNow = "install";
-    private const string AlwaysInstall = "always";
-
-    private readonly Action _onInstallNow;
-    private readonly Action _onAlwaysInstall;
-    private readonly Action _onClosed;
+    private readonly IReadOnlyList<(string Text, Action OnClick)> _links;
+    private readonly Action? _onClosed;
+    private IVsInfoBarUIElement? _element;
     private uint _cookie;
 
-    private OutOfDateInfoBar(Action onInstallNow, Action onAlwaysInstall, Action onClosed)
+    private ActionInfoBar(IReadOnlyList<(string Text, Action OnClick)> links, Action? onClosed)
     {
-        _onInstallNow = onInstallNow;
-        _onAlwaysInstall = onAlwaysInstall;
+        _links = links;
         _onClosed = onClosed;
     }
 
-    /// <returns>False if the info bar couldn't be shown; <paramref name="onClosed"/> is then not called.</returns>
-    public static async System.Threading.Tasks.Task<bool> ShowAsync(
-        AsyncPackage package, string message, Action onInstallNow, Action onAlwaysInstall, Action onClosed)
+    /// <returns>Null if the info bar couldn't be shown; <paramref name="onClosed"/> is then not called.</returns>
+    public static async System.Threading.Tasks.Task<ActionInfoBar?> ShowAsync(
+        AsyncPackage package, string message, ImageMoniker image, IReadOnlyList<(string Text, Action OnClick)> links, Action? onClosed = null)
     {
         await package.JoinableTaskFactory.SwitchToMainThreadAsync();
 
@@ -39,24 +36,34 @@ internal sealed class OutOfDateInfoBar : IVsInfoBarUIEvents
             || ErrorHandler.Failed(shell.GetProperty((int)__VSSPROPID7.VSSPROPID_MainWindowInfoBarHost, out var hostObject))
             || hostObject is not IVsInfoBarHost host)
         {
-            return false;
+            return null;
+        }
+
+        var actions = new IVsInfoBarActionItem[links.Count];
+        for (var index = 0; index < links.Count; index++)
+        {
+            actions[index] = new InfoBarHyperlink(links[index].Text, index);
         }
 
         var model = new InfoBarModel(
             new[] { new InfoBarTextSpan(message + " ") },
-            new IVsInfoBarActionItem[]
-            {
-                new InfoBarHyperlink("Install now", InstallNow),
-                new InfoBarHyperlink("Always install automatically", AlwaysInstall),
-            },
-            KnownMonikers.StatusWarning,
+            actions,
+            image,
             isCloseButtonVisible: true);
 
         var element = factory.CreateInfoBar(model);
-        var events = new OutOfDateInfoBar(onInstallNow, onAlwaysInstall, onClosed);
+        var events = new ActionInfoBar(links, onClosed);
         element.Advise(events, out events._cookie);
+        events._element = element;
         host.AddInfoBar(element);
-        return true;
+        return events;
+    }
+
+    /// <summary>Closes the info bar, if it is open.</summary>
+    public void Close()
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        _element?.Close();
     }
 
     public void OnActionItemClicked(IVsInfoBarUIElement infoBarUIElement, IVsInfoBarActionItem actionItem)
@@ -64,13 +71,9 @@ internal sealed class OutOfDateInfoBar : IVsInfoBarUIEvents
         ThreadHelper.ThrowIfNotOnUIThread();
         infoBarUIElement.Close();
 
-        if (actionItem.ActionContext as string == AlwaysInstall)
+        if (actionItem.ActionContext is int index && index >= 0 && index < _links.Count)
         {
-            _onAlwaysInstall();
-        }
-        else
-        {
-            _onInstallNow();
+            _links[index].OnClick();
         }
     }
 
@@ -78,6 +81,24 @@ internal sealed class OutOfDateInfoBar : IVsInfoBarUIEvents
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         infoBarUIElement.Unadvise(_cookie);
-        _onClosed();
+        _element = null;
+        _onClosed?.Invoke();
     }
+}
+
+/// <summary>
+/// Info bar shown when a watched Conan input changed and the install is out of date: offers to
+/// reinstall now, or always (sets autoInstallOnChange in the project's VsConan settings).
+/// </summary>
+internal static class OutOfDateInfoBar
+{
+    /// <returns>False if the info bar couldn't be shown; <paramref name="onClosed"/> is then not called.</returns>
+    public static async System.Threading.Tasks.Task<bool> ShowAsync(
+        AsyncPackage package, string message, Action onInstallNow, Action onAlwaysInstall, Action onClosed) =>
+        await ActionInfoBar.ShowAsync(
+            package,
+            message,
+            KnownMonikers.StatusWarning,
+            new (string, Action)[] { ("Install now", onInstallNow), ("Always install automatically", onAlwaysInstall) },
+            onClosed) is not null;
 }

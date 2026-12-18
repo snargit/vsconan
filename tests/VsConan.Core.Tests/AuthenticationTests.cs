@@ -1,8 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using VsConan.Core;
@@ -138,6 +136,59 @@ public class ConanAuthFailureTests
         Assert.Contains("conan remote login testsrv", hint);
         Assert.Contains("Do not ask the user for a password", hint);
     }
+
+    [Fact]
+    public void AuthFailed_PointsToConanLogIn_WhenVisualStudioCanShowTheDialog()
+    {
+        var hint = CallerHints.AuthFailed(new ConanAuthFailure("testsrv", ConanAuthProblem.LogInNeeded));
+
+        Assert.Contains("Run Conan.LogIn testsrv", hint);
+        Assert.Contains("Do not ask the user for a password", hint);
+    }
+
+    [Fact]
+    public void AuthFailed_DoesNotPointToConanLogIn_WhenUnattended()
+    {
+        var hint = CallerHints.AuthFailed(new ConanAuthFailure("testsrv", ConanAuthProblem.LogInNeeded), canOpenDialog: false);
+
+        Assert.DoesNotContain("Conan.LogIn", hint);
+        Assert.Contains(Unattended.VariableName, hint);
+        Assert.Contains("conan remote login testsrv", hint);
+    }
+
+    [Fact]
+    public void LogInReport_LoggedIn_HasTheUserAndAnInstallHint_AndNoSecret()
+    {
+        var json = Newtonsoft.Json.JsonConvert.SerializeObject(LogInReport.LoggedIn("testsrv", "tester"));
+        var report = Newtonsoft.Json.Linq.JObject.Parse(json);
+
+        Assert.Equal(new[] { "remote", "outcome", "user", "hints" }, report.Properties().Select(p => p.Name));
+        Assert.Equal("loggedIn", (string?)report["outcome"]);
+        Assert.Equal("tester", (string?)report["user"]);
+        Assert.Contains("Conan.InstallDependencies", (string?)report["hints"]![0]);
+    }
+
+    [Fact]
+    public void LogInReport_Cancelled_TellsTheCallerNotToAskForThePassword()
+    {
+        var report = LogInReport.Cancelled("testsrv");
+
+        Assert.Equal("cancelled", report.Outcome);
+        Assert.Null(report.User);
+        var hint = Assert.Single(report.Hints!);
+        Assert.Contains("Do not ask the user for a password", hint);
+        Assert.Contains("only if they agree", hint);
+    }
+
+    [Fact]
+    public void Parse_GivesTheRemoteOfConanLogIn_AsTheOnlyWord()
+    {
+        var arguments = AutomationArguments.Parse("testsrv /id:42");
+
+        Assert.Equal(new[] { "testsrv" }, arguments.Words);
+        Assert.Equal("42", arguments.RequestId);
+        Assert.Empty(arguments.Errors);
+    }
 }
 
 /// <summary>
@@ -151,7 +202,7 @@ public sealed class AuthenticationIntegrationTests
     public async Task InstallAsync_ReportsLogInNeeded_AndDoesNotWaitForAPrompt()
     {
         using var dir = new TempDirectory();
-        using var server = new UnauthorizedServer();
+        using var server = new FakeConanServer();
         dir.Write(".conanrc", "conan_home=" + Path.Combine(dir.Path, "home") + "\n");
         dir.Write(Path.Combine("home", "profiles", "default"), "[settings]\nos=Windows\narch=x86_64\nbuild_type=Release\n");
         dir.Write("conanfile.txt", "[requires]\nauthpkg/0.1\n");
@@ -168,50 +219,5 @@ public sealed class AuthenticationIntegrationTests
         Assert.True(server.Requests > 0, "Conan did not reach the fake server:\n" + string.Join("\n", log));
         Assert.Equal("fake-remote", result.AuthFailure?.Remote);
         Assert.Equal(ConanAuthProblem.LogInNeeded, result.AuthFailure?.Problem);
-    }
-
-    /// <summary>An HTTP server on a free local port that answers 401 Unauthorized to every request.</summary>
-    private sealed class UnauthorizedServer : IDisposable
-    {
-        private readonly HttpListener _listener = new();
-        private int _requests;
-
-        public UnauthorizedServer()
-        {
-            var probe = new TcpListener(IPAddress.Loopback, 0);
-            probe.Start();
-            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
-            probe.Stop();
-            Url = $"http://localhost:{port}";
-            _listener.Prefixes.Add(Url + "/");
-            _listener.Start();
-            _ = Task.Run(ServeAsync);
-        }
-
-        public string Url { get; }
-
-        public int Requests => Volatile.Read(ref _requests);
-
-        private async Task ServeAsync()
-        {
-            while (_listener.IsListening)
-            {
-                HttpListenerContext context;
-                try
-                {
-                    context = await _listener.GetContextAsync();
-                }
-                catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException or InvalidOperationException)
-                {
-                    return;
-                }
-
-                Interlocked.Increment(ref _requests);
-                context.Response.StatusCode = 401;
-                context.Response.Close();
-            }
-        }
-
-        public void Dispose() => _listener.Close();
     }
 }

@@ -7,7 +7,8 @@ namespace VsConan.Core;
 /// <summary>
 /// Arguments passed to a VsConan command by automation, e.g.
 /// <c>DTE.ExecuteCommand("Conan.SelectProfiles", "default debug /build:default /id:42")</c>.
-/// Switches start with '/'; any other word (comma- or space-separated) is a host profile name.
+/// Switches start with '/'. Any other word (comma- or space-separated) is a host profile name for
+/// Conan.SelectProfiles, or the remote name for Conan.LogIn.
 /// </summary>
 public sealed class AutomationArguments
 {
@@ -23,7 +24,11 @@ public sealed class AutomationArguments
     /// <summary><c>/preset:&lt;name&gt;</c>: the configure preset to build (Conan.BuildWorkspace).</summary>
     public string? ConfigurePreset { get; private set; }
 
-    public List<string> HostProfiles { get; } = new();
+    /// <summary>The words that are not switches, in their order.</summary>
+    public List<string> Words { get; } = new();
+
+    /// <summary>For Conan.SelectProfiles: the host profiles, which are the <see cref="Words"/>.</summary>
+    public List<string> HostProfiles => Words;
 
     /// <summary>Problems with the arguments, such as unknown switches.</summary>
     public List<string> Errors { get; } = new();
@@ -37,7 +42,7 @@ public sealed class AutomationArguments
         {
             if (!token.StartsWith("/", StringComparison.Ordinal))
             {
-                arguments.HostProfiles.Add(token);
+                arguments.Words.Add(token);
                 continue;
             }
 

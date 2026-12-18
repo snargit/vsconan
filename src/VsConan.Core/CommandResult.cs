@@ -469,7 +469,7 @@ public sealed class InstallReport
             .GroupBy(f => (f.Remote, f.Problem))
             .Select(g => g.First()))
         {
-            hints.Add(CallerHints.AuthFailed(failure));
+            hints.Add(CallerHints.AuthFailed(failure, canOpenDialog: !Unattended.IsSet()));
         }
 
         var withoutPresets = result.Profiles
@@ -542,6 +542,45 @@ public sealed class InstallReport
 }
 
 /// <summary>
+/// The outcome of Conan.LogIn. It never has a password or a token: the user types the password into
+/// the log-in dialog, and VsConan gives it only to the <c>conan remote login</c> process.
+/// </summary>
+public sealed class LogInReport
+{
+    public const string LoggedInOutcome = "loggedIn";
+    public const string CancelledOutcome = "cancelled";
+
+    [JsonProperty("remote")]
+    public string Remote { get; set; } = string.Empty;
+
+    /// <summary>loggedIn, or cancelled when the user closed the dialog without a log-in.</summary>
+    [JsonProperty("outcome")]
+    public string Outcome { get; set; } = string.Empty;
+
+    /// <summary>For loggedIn, the user that Conan has for the remote.</summary>
+    [JsonProperty("user", NullValueHandling = NullValueHandling.Ignore)]
+    public string? User { get; set; }
+
+    [JsonProperty("hints", NullValueHandling = NullValueHandling.Ignore)]
+    public List<string>? Hints { get; set; }
+
+    public static LogInReport LoggedIn(string remote, string? user) => new()
+    {
+        Remote = remote,
+        Outcome = LoggedInOutcome,
+        User = user,
+        Hints = new List<string> { CallerHints.LoggedIn(remote) },
+    };
+
+    public static LogInReport Cancelled(string remote) => new()
+    {
+        Remote = remote,
+        Outcome = CancelledOutcome,
+        Hints = new List<string> { CallerHints.LogInCancelled(remote) },
+    };
+}
+
+/// <summary>
 /// The hints in automation results: what to do next, worded for whoever made the call (often an
 /// agent), and naming VsConan's own commands, which hold whatever drives them.
 /// </summary>
@@ -610,31 +649,62 @@ public static class CallerHints
     /// What to do when a remote stopped an install. Only the user can log in: an agent must not ask
     /// for a password, and must not put one on a command line, where other processes and logs can see it.
     /// </summary>
-    public static string AuthFailed(ConanAuthFailure failure)
+    /// <param name="canOpenDialog">
+    /// False when Visual Studio runs unattended: then nobody can type the password into it, and
+    /// Conan.LogIn fails.
+    /// </param>
+    public static string AuthFailed(ConanAuthFailure failure, bool canOpenDialog = true)
     {
-        const string NoPassword =
-            "Do not ask the user for a password or token, and do not run 'conan remote login' yourself: the user must type the password only into Conan's own prompt. ";
         var remote = failure.Remote;
+        var logInHint = canOpenDialog
+            ? $"Run Conan.LogIn {remote} to open the log-in dialog in Visual Studio, and tell the user to type the password there. "
+              + "Or the user can select Log In on the info bar, or right-click the remote in Conan Explorer (View > Other Windows > Conan Explorer) and select Log In. "
+            : $"Visual Studio runs unattended ({Unattended.VariableName} is set), so it cannot show the log-in dialog. ";
         return failure.Problem switch
         {
             ConanAuthProblem.WrongCredentials =>
                 $"Remote '{remote}' rejected the credentials that Conan got without a prompt "
                 + "(from a CONAN_LOGIN_USERNAME or CONAN_PASSWORD environment variable, credentials.json in the Conan home, or an authentication plug-in). "
                 + NoPassword
-                + "Ask the user to correct those credentials, or to remove them and log in with 'conan remote login' in a terminal. "
+                + "Ask the user to correct those credentials, or to remove them and log in again. "
+                + logInHint
                 + "Then run Conan.InstallDependencies again.",
             ConanAuthProblem.PermissionDenied =>
                 $"Remote '{remote}' denied permission to {(failure.User is { Length: > 0 } user ? $"user '{user}'" : "the user")}. "
                 + NoPassword
-                + "Ask the user to get permission, or to log in as another user with 'conan remote login' in a terminal. "
+                + "Ask the user to get permission, or to log in as another user. "
+                + logInHint
                 + "Then run Conan.InstallDependencies again.",
             _ =>
                 $"Remote '{remote}' needs a log-in, and VsConan runs Conan non-interactively, so Conan could not ask for one. "
                 + NoPassword
-                + $"Ask the user to log in with 'conan remote login {remote}' in a terminal. "
+                + "Ask the user to log in. "
+                + logInHint
+                + $"In a terminal, 'conan remote login {remote}' also works. "
                 + "Then run Conan.InstallDependencies again.",
         };
     }
+
+    private const string NoPassword =
+        "Do not ask the user for a password or token, and do not run 'conan remote login' yourself. "
+        + "The user must type the password only into the Visual Studio log-in dialog or into Conan's own prompt. ";
+
+    public static string LoggedIn(string remote) =>
+        $"Conan is logged in to remote '{remote}'. Run Conan.InstallDependencies again to install the dependencies that the remote stopped.";
+
+    public static string LogInCancelled(string remote) =>
+        $"The user closed the log-in dialog for remote '{remote}' without a log-in. "
+        + NoPassword
+        + $"Ask the user if they want to log in, and run Conan.LogIn {remote} again only if they agree.";
+
+    public static string LogInUnattended(string remote) =>
+        $"Visual Studio runs unattended ({Unattended.VariableName} is set), so nobody can type a password into it. "
+        + NoPassword
+        + $"Ask the user to log in to remote '{remote}' in a terminal, with 'conan remote login {remote}' in the project folder.";
+
+    public static string NoSuchRemote(string remote, IReadOnlyList<string> remotes) =>
+        $"Conan has no remote '{remote}'. "
+        + (remotes.Count == 0 ? "The Conan home has no remotes." : $"Remotes: {string.Join(", ", remotes)}.");
 
     public static string NoPresets(IReadOnlyList<string> profiles) =>
         $"Conan wrote no CMakePresets.json for {Name(profiles)}, so Visual Studio has no configuration for it. "

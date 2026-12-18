@@ -37,6 +37,8 @@ public sealed class VsConanPackage : AsyncPackage
         AddCommand(commandService, PackageIds.InstallDependenciesCommand, args => controller.InstallAsync(args, DisposalToken));
         AddCommand(commandService, PackageIds.SelectProfilesCommand, args => controller.SelectProfilesAsync(args, DisposalToken));
         AddCommand(commandService, PackageIds.ShowStatusCommand, controller.ShowStatusAsync);
+        // Automation only: never visible on the menu, but enabled, so DTE.ExecuteCommand can run it.
+        AddCommand(commandService, PackageIds.LogInCommand, controller.LogInAsync, visible: () => false);
 
         // Only a workspace of separate CMake projects needs it, but automation can run it on any Conan
         // folder, to be told how that one builds.
@@ -58,6 +60,10 @@ public sealed class VsConanPackage : AsyncPackage
             text: () => explorer.CopyCommandText);
         AddExplorerCommand(commandService, PackageIds.ExplorerOpenProfile, explorer.OpenProfileAsync, () => explorer.CanOpenProfile,
             visible: () => explorer.CanOpenProfile);
+        AddExplorerCommand(commandService, PackageIds.ExplorerLogIn, explorer.LogInAsync, () => explorer.CanLogIn,
+            visible: () => explorer.CanLogIn);
+        AddExplorerCommand(commandService, PackageIds.ExplorerLogOut, explorer.LogOutAsync, () => explorer.CanLogOut,
+            visible: () => explorer.CanLogOut);
 
         _solution = (IVsSolution?)await GetServiceAsync(typeof(SVsSolution))
             ?? throw new InvalidOperationException("SVsSolution is unavailable.");

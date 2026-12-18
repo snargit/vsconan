@@ -965,6 +965,35 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     /// <summary>True when the selection is one profile, which Open Profile opens in the editor.</summary>
     public bool CanOpenProfile => _selection.Count == 1 && _selection[0].ProfileName is not null;
 
+    /// <summary>True when the selection is one remote.</summary>
+    public bool CanLogIn => _selection.Count == 1 && _selection[0].Remote is not null;
+
+    /// <summary>True when the selection is one remote that Conan has a user for.</summary>
+    public bool CanLogOut => CanLogIn && _selection[0].Remote!.User is not null;
+
+    /// <summary>Opens the log-in dialog for the selected remote. Then Conan Explorer shows the new state.</summary>
+    public async Task LogInAsync()
+    {
+        await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (!CanLogIn) return;
+        var remote = _selection[0].Remote!.Name;
+        if (await RemoteLogIn.LogInAsync(_package, _output, Cli, remote))
+        {
+            await _controller.OnLoggedInAsync(remote);
+        }
+    }
+
+    /// <summary>Logs out of the selected remote, after the user agrees.</summary>
+    public async Task LogOutAsync()
+    {
+        await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (!CanLogOut) return;
+        if (await RemoteLogIn.LogOutAsync(_package, _output, Cli, _selection[0].Remote!.Name))
+        {
+            _controller.OnRemoteLogInChanged();
+        }
+    }
+
     /// <summary>The text of the Copy command: "Copy Name" for profiles and remotes, otherwise "Copy Reference".</summary>
     public string CopyCommandText =>
         _selection.Count > 0 && _selection.All(node => node.Kind is NodeKind.Profile or NodeKind.InstalledProfile or NodeKind.Remote) ? "Copy Name" : "Copy Reference";

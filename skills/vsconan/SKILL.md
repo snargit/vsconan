@@ -30,7 +30,7 @@ doesn't apply. For a workspace, also read [Conan workspaces](#conan-workspaces).
 
 ## How to run VsConan's commands
 
-VsConan has four Visual Studio commands, and they report through result files:
+VsConan has five Visual Studio commands, and they report through result files:
 
 | Command | Arguments | Does |
 | --- | --- | --- |
@@ -38,6 +38,7 @@ VsConan has four Visual Studio commands, and they report through result files:
 | `Conan.SelectProfiles` | `<host profile>... [/build:<profile>]` | Saves the profiles to install for. Doesn't install. |
 | `Conan.InstallDependencies` | `[/force]` | Installs for the selected profiles and waits for any install already running. Visual Studio then configures. |
 | `Conan.BuildWorkspace` | `[/preset:<configure preset>]` | Only when `kind` is `workspacePerPackage`: installs if out of date, then builds every package, dependencies first. Without `/preset`, builds the configuration selected in Visual Studio, or the only one. |
+| `Conan.LogIn` | `<remote>` | Opens the log-in dialog for the remote in Visual Studio, and waits until the user closes it. The user types the password into the dialog, and you cannot read it. See [When a remote needs a log-in](#when-a-remote-needs-a-log-in). |
 
 Pick the first of these ways to run them that you have:
 
@@ -52,6 +53,7 @@ Pick the first of these ways to run them that you have:
    .\scripts\Invoke-VsConan.ps1 SelectProfiles -HostProfiles default,debug -BuildProfile default -Folder <project folder>
    .\scripts\Invoke-VsConan.ps1 InstallDependencies [-Force] -Folder <project folder>
    .\scripts\Invoke-VsConan.ps1 BuildWorkspace [-Preset <configure preset>] -Folder <project folder>
+   .\scripts\Invoke-VsConan.ps1 LogIn -Remote <remote> -Folder <project folder>
    ```
 
    The script finds the Visual Studio that has the folder open, runs the command and prints the
@@ -71,7 +73,8 @@ A result has `state` (`succeeded` or `failed`), `error` when it failed, and `res
 - **Install report** (`InstallDependencies`): `outcome` is `installed`, `upToDate`,
   `partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`. It also has `profiles` (the ones
   Conan ran for) and `configurePresets`. Each profile has `succeeded`, plus `errorOutput` (the end of Conan's
-  output) when it failed.
+  output) when it failed. If a remote stopped the install of a profile, the profile also has
+  `authentication`. See [When a remote needs a log-in](#when-a-remote-needs-a-log-in).
 - **Build report** (`BuildWorkspace`): `configurePreset`, `install` (the install report of the
   install it ran first) and `packages` in build order, each with `folder`, `outcome` (`built`,
   `failed`, `notBuilt` after an earlier failure, `noConfiguration`, or `compilerMismatch`) and
@@ -79,6 +82,8 @@ A result has `state` (`succeeded` or `failed`), `error` when it failed, and `res
   `state` is then `failed`, and the report is still in `result`. A `compilerMismatch` package
   has `configuredCompiler` and `buildCompiler`; see
   [A workspace whose packages build separately](#a-workspace-whose-packages-build-separately).
+- **Log-in report** (`LogIn`): `remote`, `outcome` and `user`. `outcome` is `loggedIn`, or
+  `cancelled` when the user closed the dialog without a log-in. Then `state` is `failed`.
 - **`cmakeUsage`**, in either: for each selected host profile, the `findPackages` names and link
   `targets` of its direct dependencies, from its last successful install.
 - **`hints`**, in any of them: what to do next. Follow them. When a hint says to ask the user, ask
@@ -205,6 +210,39 @@ except:
 - Changing which profiles are selected changes which `conan-*` configurations Visual Studio
   offers. Ask the user before dropping a profile they selected.
 
+## When a remote needs a log-in
+
+VsConan runs Conan without a console, so Conan cannot ask for a user name or a password. If a
+remote needs a log-in, the profile fails, and its `authentication` has `remote` (the name of the
+remote) and `problem`:
+
+- `logInNeeded`: Conan has no valid token for the remote.
+- `wrongCredentials`: the remote rejected credentials that Conan got without a prompt, from a
+  `CONAN_LOGIN_USERNAME` or `CONAN_PASSWORD` environment variable, `credentials.json` in the
+  Conan home, or an authentication plug-in.
+- `permissionDenied`: the remote does not let the user (`user`, if Conan reports it) get the
+  package.
+
+Passwords and tokens are personal data. Follow these rules:
+
+- **Never ask the user for a password or a token.** Do not accept one in the chat. Do not put one
+  on a command line, in a file or in an environment variable.
+- **Do not run `conan remote login` yourself**, and do not run `conan install` in a shell to get
+  past the failure.
+- **Open the log-in dialog for the user** with `Conan.LogIn <remote>`. First, tell the user to
+  type the user name and the password into the dialog in Visual Studio. The password box does
+  not give its text to you. The command waits until the user closes the dialog.
+- Or ask the user to log in in Visual Studio: select **Log In...** on the info bar, or
+  right-click the remote in Conan Explorer (**View > Other Windows > Conan Explorer**) and select
+  **Log In...**.
+- Open the dialog only for `logInNeeded`. For `wrongCredentials`, ask the user to correct or
+  remove those credentials first. For `permissionDenied`, ask the user to get permission, or to
+  log in as another user.
+- If the outcome is `cancelled`, do not run `Conan.LogIn` again unless the user agrees.
+- If Visual Studio runs unattended, `Conan.LogIn` fails. Ask the user to log in in a terminal.
+- When the outcome is `loggedIn`, or the user says that the log-in is done, run
+  `Conan.InstallDependencies` again.
+
 ## Files that belong to VsConan and Conan
 
 Don't edit these by hand. VsConan rewrites them or relies on them:
@@ -229,6 +267,7 @@ Don't edit these by hand. VsConan rewrites them or relies on them:
 | `Could not run 'conan'` | Conan 2 isn't on the PATH Visual Studio started with. Tell the user. |
 | CMake prints *You have changed variables that require your cache to be deleted* (`CMAKE_CXX_COMPILER`), then fails at `find_package` | The `cl` found on PATH isn't the compiler the package was configured with, usually because several MSVC versions are installed. Don't run `cmake` or `cmake --build` for the package in your own shell, whose environment picks its own compiler. Build through Visual Studio, or with `Conan.BuildWorkspace` for `workspacePerPackage`, which checks for this first and reports `compilerMismatch`. To fix it, set `compiler.update` in the profile (ask the user), install again, and delete the package's `CMakeCache.txt`. |
 | `conanTooOld` | The folder is a Conan workspace, and the Conan on PATH is older than 2.35. Ask the user to upgrade Conan, then install again. |
+| A profile has `authentication`, or `errorOutput` says `Conan interactive mode disabled` | A remote needs a log-in. Never ask for the password. Run `Conan.LogIn <remote>`, and see [When a remote needs a log-in](#when-a-remote-needs-a-log-in). |
 | No `conan-*` configurations after a successful install | Check the hints: usually the conanfile is missing `cmake_layout` or `CMakeToolchain`. For a workspace, `conanws.py` may define no `root_conanfile()`; for `workspacePerPackage`, a package's conanfile may lack them. |
 
 ## Visual Studio nobody is watching

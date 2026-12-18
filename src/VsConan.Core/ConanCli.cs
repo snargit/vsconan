@@ -150,6 +150,81 @@ public sealed class ConanCli
     }
 
     /// <summary>
+    /// Logs in to <paramref name="remote"/> as <paramref name="user"/> (<c>conan remote login</c>).
+    /// The password goes to Conan only in the environment of this one process, never on the command
+    /// line. If the password occurs in Conan's log, <paramref name="onOutput"/> and the result get
+    /// <see cref="ConanLogin.Mask"/> in its place. Conan keeps a token in the Conan home, not the password.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The remote does not exist, or its name also matches another remote.</exception>
+    public async Task<ConanLoginResult> LoginAsync(
+        string remote, string user, string password, Action<string>? onOutput, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(user)) throw new ArgumentException("A user name is necessary.", nameof(user));
+        if (string.IsNullOrEmpty(password)) throw new ArgumentException("A password is necessary.", nameof(password));
+
+        await CheckRemoteAsync(remote, cancellationToken).ConfigureAwait(false);
+        var environment = new Dictionary<string, string> { [ConanLogin.PasswordVariable(remote)] = password };
+        return await RunLoginAsync(ConanLogin.LoginArguments(remote, user), remote, environment, password, onOutput, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Logs out of <paramref name="remote"/> (<c>conan remote logout</c>): Conan deletes its token.</summary>
+    /// <exception cref="InvalidOperationException">The remote does not exist, or its name also matches another remote.</exception>
+    public async Task<ConanLoginResult> LogoutAsync(string remote, Action<string>? onOutput, CancellationToken cancellationToken)
+    {
+        await CheckRemoteAsync(remote, cancellationToken).ConfigureAwait(false);
+        return await RunLoginAsync(ConanLogin.LogoutArguments(remote), remote, null, null, onOutput, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Makes sure that the pattern for <paramref name="remote"/> matches only that remote.</summary>
+    private async Task CheckRemoteAsync(string remote, CancellationToken cancellationToken)
+    {
+        var names = (await ListRemotesAsync(cancellationToken).ConfigureAwait(false)).Select(r => r.Name).ToList();
+        if (!names.Contains(remote, StringComparer.Ordinal))
+        {
+            throw new InvalidOperationException($"The Conan home has no remote '{remote}'.");
+        }
+
+        if (ConanLogin.OtherMatches(names, remote) is { Count: > 0 } others)
+        {
+            throw new InvalidOperationException(
+                $"Conan cannot select only the remote '{remote}', because its name also matches '{string.Join("', '", others)}'. Rename one of the remotes.");
+        }
+    }
+
+    private async Task<ConanLoginResult> RunLoginAsync(
+        IReadOnlyList<string> arguments, string remote, IReadOnlyDictionary<string, string>? environment, string? password,
+        Action<string>? onOutput, CancellationToken cancellationToken)
+    {
+        var tail = new OutputTail();
+        var auth = new ConanAuthFailure.Detector();
+        var result = await ProcessRunner.RunAsync(
+            Executable, arguments, WorkingDirectory,
+            line =>
+            {
+                line = ConanLogin.Redact(line, password);
+                tail.Add(line);
+                auth.Add(line);
+                onOutput?.Invoke(line);
+            },
+            cancellationToken,
+            streamStandardOutput: false,
+            environment: environment)
+            .ConfigureAwait(false);
+
+        if (result.ExitCode != 0)
+        {
+            var log = tail.ToString();
+            return new ConanLoginResult(false, null, false,
+                log ?? $"'conan {arguments[0]} {arguments[1]}' failed with exit code {result.ExitCode}.", auth.Result);
+        }
+
+        var (user, authenticated) = ConanLogin.ParseResult(ConanLogin.Redact(result.StandardOutput, password), remote);
+        return new ConanLoginResult(true, user, authenticated);
+    }
+
+    /// <summary>
     /// Removes an item, and everything it contains, from the local cache (<c>conan remove -c</c>).
     /// A reference without a revision removes all its revisions. Conan's log goes to <paramref name="onOutput"/>.
     /// </summary>

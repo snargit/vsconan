@@ -42,6 +42,9 @@
       <Group guid="guidVsConanCmdSet" id="ExplorerOpenGroup" priority="0x0100">
         <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
       </Group>
+      <Group guid="guidVsConanCmdSet" id="ExplorerRemoteGroup" priority="0x0150">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
+      </Group>
       <Group guid="guidVsConanCmdSet" id="ExplorerRemoveGroup" priority="0x0200">
         <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
       </Group>
@@ -100,6 +103,20 @@
           <CanonicalName>.Conan.ShowStatus</CanonicalName>
         </Strings>
       </Button>
+      <!--
+        Automation only: Conan.LogIn <remote> opens the log-in dialog for the remote. It is never
+        visible on the menu. VS gives a DTE name only to a command that has a parent.
+      -->
+      <Button guid="guidVsConanCmdSet" id="LogInCommandId" priority="0x0400" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ConanMenuGroup" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <CommandFlag>AllowParams</CommandFlag>
+        <Strings>
+          <ButtonText>Log In to Conan Remote</ButtonText>
+          <CanonicalName>.Conan.LogIn</CanonicalName>
+        </Strings>
+      </Button>
 
       <!-- The Conan Explorer tool window, and the commands on its toolbar and context menu. They work without a folder open. -->
       <Button guid="guidVsConanCmdSet" id="ExplorerShowCommandId" priority="0x0100" type="Button">
@@ -155,6 +172,25 @@
           <ButtonText>Open Profile</ButtonText>
         </Strings>
       </Button>
+      <!-- Only on the context menu, for a remote. Automation can open the log-in dialog, but only a person can type the password. -->
+      <Button guid="guidVsConanCmdSet" id="ExplorerLogInId" priority="0x0100" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerRemoteGroup" />
+        <Icon guid="ImageCatalogGuid" id="User" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Log In...</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidVsConanCmdSet" id="ExplorerLogOutId" priority="0x0200" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerRemoteGroup" />
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Log Out...</ButtonText>
+        </Strings>
+      </Button>
       <Button guid="guidVsConanCmdSet" id="ExplorerRemoveId" priority="0x0400" type="Button">
         <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarGroup" />
         <Icon guid="ImageCatalogGuid" id="Remove" />
@@ -195,6 +231,7 @@
       <IDSymbol name="SelectProfilesCommandId" value="0x0101" />
       <IDSymbol name="ShowStatusCommandId" value="0x0102" />
       <IDSymbol name="BuildWorkspaceCommandId" value="0x0103" />
+      <IDSymbol name="LogInCommandId" value="0x0104" />
       <IDSymbol name="ConanWindowsGroup" value="0x1022" />
       <IDSymbol name="ExplorerShowCommandId" value="0x0200" />
       <IDSymbol name="ExplorerRefreshId" value="0x0201" />
@@ -203,12 +240,15 @@
       <IDSymbol name="ExplorerCopyReferenceId" value="0x0204" />
       <IDSymbol name="ExplorerCopyPathId" value="0x0205" />
       <IDSymbol name="ExplorerOpenProfileId" value="0x0206" />
+      <IDSymbol name="ExplorerLogInId" value="0x0207" />
+      <IDSymbol name="ExplorerLogOutId" value="0x0208" />
       <IDSymbol name="ExplorerToolbar" value="0x1100" />
       <IDSymbol name="ExplorerToolbarGroup" value="0x1101" />
       <IDSymbol name="ExplorerContextMenu" value="0x1110" />
       <IDSymbol name="ExplorerOpenGroup" value="0x1111" />
       <IDSymbol name="ExplorerRemoveGroup" value="0x1112" />
       <IDSymbol name="ExplorerRefreshGroup" value="0x1113" />
+      <IDSymbol name="ExplorerRemoteGroup" value="0x1114" />
     </GuidSymbol>
   </Symbols>
 
