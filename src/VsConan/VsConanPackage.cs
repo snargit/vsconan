@@ -5,6 +5,7 @@ using System.Threading;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
+using VsConan.Explorer;
 using Task = System.Threading.Tasks.Task;
 
 namespace VsConan;
@@ -13,9 +14,12 @@ namespace VsConan;
 [Guid(PackageGuids.PackageString)]
 [ProvideMenuResource("Menus.ctmenu", 1)]
 [ProvideAutoLoad(VSConstants.UICONTEXT.FolderOpened_string, PackageAutoLoadFlags.BackgroundLoad)]
+// Docked with Solution Explorer.
+[ProvideToolWindow(typeof(ConanExplorerWindow), Style = VsDockStyle.Tabbed, Window = "3ae79031-e1bc-11d0-8f78-00a0c9110057")]
 public sealed class VsConanPackage : AsyncPackage
 {
     private ConanController? _controller;
+    private ConanExplorer? _explorer;
     private IVsSolution? _solution;
     private uint _solutionEventsCookie;
 
@@ -25,6 +29,7 @@ public sealed class VsConanPackage : AsyncPackage
 
         var output = await ConanOutputPane.CreateAsync(this);
         var controller = _controller = new ConanController(this, output);
+        var explorer = _explorer = new ConanExplorer(this, output, controller);
 
         var commandService = (OleMenuCommandService?)await GetServiceAsync(typeof(IMenuCommandService))
             ?? throw new InvalidOperationException("IMenuCommandService is unavailable.");
@@ -38,12 +43,33 @@ public sealed class VsConanPackage : AsyncPackage
         AddCommand(commandService, PackageIds.BuildWorkspaceCommand, controller.BuildWorkspaceAsync,
             visible: () => controller.BuildsPackagesSeparately);
 
+        AddExplorerCommand(commandService, PackageIds.ExplorerShowCommand, () => ShowToolWindowAsync(typeof(ConanExplorerWindow), 0, true, DisposalToken));
+        AddExplorerCommand(commandService, PackageIds.ExplorerRefresh, explorer.RefreshAsync);
+        AddExplorerCommand(commandService, PackageIds.ExplorerRemove, explorer.RemoveAsync, () => explorer.CanRemove);
+        AddExplorerCommand(commandService, PackageIds.ExplorerOpenFolder, explorer.OpenFolderAsync, () => explorer.CanOpenFolder);
+        AddExplorerCommand(commandService, PackageIds.ExplorerCopyPath, explorer.CopyPathAsync, () => explorer.CanOpenFolder);
+        AddExplorerCommand(commandService, PackageIds.ExplorerCopyReference,
+            () =>
+            {
+                explorer.CopyReference();
+                return Task.CompletedTask;
+            },
+            () => explorer.CanCopyReference);
+
         _solution = (IVsSolution?)await GetServiceAsync(typeof(SVsSolution))
             ?? throw new InvalidOperationException("SVsSolution is unavailable.");
 
         var events = new FolderEvents(
-            folder => _ = JoinableTaskFactory.RunAsync(() => controller.OnFolderOpenedAsync(folder, DisposalToken)),
-            controller.OnBeforeFolderClosed);
+            folder =>
+            {
+                explorer.SetFolder(folder);
+                _ = JoinableTaskFactory.RunAsync(() => controller.OnFolderOpenedAsync(folder, DisposalToken));
+            },
+            folder =>
+            {
+                controller.OnBeforeFolderClosed(folder);
+                explorer.SetFolder(null);
+            });
         _solution.AdviseSolutionEvents(events, out _solutionEventsCookie);
 
         // We auto-load on FolderOpened, so the folder that caused the load opened before we subscribed.
@@ -51,8 +77,34 @@ public sealed class VsConanPackage : AsyncPackage
             && inOpenFolder is true
             && ErrorHandler.Succeeded(_solution.GetSolutionInfo(out var folder, out _, out _)))
         {
+            explorer.SetFolder(folder);
             _ = JoinableTaskFactory.RunAsync(() => controller.OnFolderOpenedAsync(folder, DisposalToken));
         }
+    }
+
+    /// <summary>A Conan Explorer command. These work without a folder open, so they are always visible.</summary>
+    private void AddExplorerCommand(OleMenuCommandService commandService, int id, Func<Task> execute, Func<bool>? enabled = null)
+    {
+        var command = new OleMenuCommand((_, _) => _ = JoinableTaskFactory.RunAsync(execute), new CommandID(PackageGuids.CommandSet, id));
+        if (enabled is not null)
+        {
+            command.BeforeQueryStatus += (_, _) => command.Enabled = enabled();
+        }
+
+        commandService.AddCommand(command);
+    }
+
+    public override IVsAsyncToolWindowFactory? GetAsyncToolWindowFactory(Guid toolWindowType) =>
+        toolWindowType == typeof(ConanExplorerWindow).GUID ? this : null;
+
+    protected override string GetToolWindowTitle(Type toolWindowType, int id) =>
+        toolWindowType == typeof(ConanExplorerWindow) ? ConanExplorerWindow.Title : base.GetToolWindowTitle(toolWindowType, id);
+
+    /// <summary>The state that <see cref="ConanExplorerWindow"/>'s constructor gets.</summary>
+    protected override async System.Threading.Tasks.Task<object?> InitializeToolWindowAsync(Type toolWindowType, int id, CancellationToken cancellationToken)
+    {
+        await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+        return _explorer;
     }
 
     /// <summary>

@@ -3,6 +3,7 @@
 
   <Extern href="stdidcmd.h" />
   <Extern href="vsshlids.h" />
+  <Include href="KnownImageIds.vsct" />
 
   <Commands package="guidVsConanPackage">
     <Menus>
@@ -10,6 +11,17 @@
         <Parent guid="guidVsConanCmdSet" id="ToolsMenuGroup" />
         <Strings>
           <ButtonText>Conan</ButtonText>
+        </Strings>
+      </Menu>
+      <Menu guid="guidVsConanCmdSet" id="ExplorerToolbar" type="ToolWindowToolbar">
+        <CommandFlag>DefaultDocked</CommandFlag>
+        <Strings>
+          <ButtonText>Conan Explorer</ButtonText>
+        </Strings>
+      </Menu>
+      <Menu guid="guidVsConanCmdSet" id="ExplorerContextMenu" type="Context">
+        <Strings>
+          <ButtonText>Conan Explorer</ButtonText>
         </Strings>
       </Menu>
     </Menus>
@@ -20,6 +32,21 @@
       </Group>
       <Group guid="guidVsConanCmdSet" id="ConanMenuGroup" priority="0x0100">
         <Parent guid="guidVsConanCmdSet" id="ConanMenu" />
+      </Group>
+      <Group guid="guidVsConanCmdSet" id="ConanWindowsGroup" priority="0x0800">
+        <Parent guid="guidVsConanCmdSet" id="ConanMenu" />
+      </Group>
+      <Group guid="guidVsConanCmdSet" id="ExplorerToolbarGroup" priority="0x0100">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbar" />
+      </Group>
+      <Group guid="guidVsConanCmdSet" id="ExplorerOpenGroup" priority="0x0100">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
+      </Group>
+      <Group guid="guidVsConanCmdSet" id="ExplorerRemoveGroup" priority="0x0200">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
+      </Group>
+      <Group guid="guidVsConanCmdSet" id="ExplorerRefreshGroup" priority="0x0300">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerContextMenu" />
       </Group>
     </Groups>
 
@@ -73,8 +100,78 @@
           <CanonicalName>.Conan.ShowStatus</CanonicalName>
         </Strings>
       </Button>
+
+      <!-- The Conan Explorer tool window, and the commands on its toolbar and context menu. They work without a folder open. -->
+      <Button guid="guidVsConanCmdSet" id="ExplorerShowCommandId" priority="0x0100" type="Button">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_WNDO_OTRWNDWS1" />
+        <Icon guid="ImageCatalogGuid" id="Package" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Conan Explorer</ButtonText>
+          <CanonicalName>.View.ConanExplorer</CanonicalName>
+        </Strings>
+      </Button>
+      <Button guid="guidVsConanCmdSet" id="ExplorerRefreshId" priority="0x0100" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarGroup" />
+        <Icon guid="ImageCatalogGuid" id="Refresh" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Refresh</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidVsConanCmdSet" id="ExplorerOpenFolderId" priority="0x0200" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarGroup" />
+        <Icon guid="ImageCatalogGuid" id="OpenFolder" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Open Folder in File Explorer</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidVsConanCmdSet" id="ExplorerCopyReferenceId" priority="0x0300" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarGroup" />
+        <Icon guid="ImageCatalogGuid" id="Copy" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Copy Reference</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidVsConanCmdSet" id="ExplorerCopyPathId" priority="0x0300" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerOpenGroup" />
+        <Icon guid="ImageCatalogGuid" id="CopyItem" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Copy Folder Path</ButtonText>
+        </Strings>
+      </Button>
+      <Button guid="guidVsConanCmdSet" id="ExplorerRemoveId" priority="0x0400" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarGroup" />
+        <Icon guid="ImageCatalogGuid" id="Remove" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <Strings>
+          <ButtonText>Remove from Cache...</ButtonText>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
+
+  <!-- The second places of the commands: the Conan menu, and the Explorer's context menu. -->
+  <CommandPlacements>
+    <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerShowCommandId" priority="0x0100">
+      <Parent guid="guidVsConanCmdSet" id="ConanWindowsGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerOpenFolderId" priority="0x0100">
+      <Parent guid="guidVsConanCmdSet" id="ExplorerOpenGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerCopyReferenceId" priority="0x0200">
+      <Parent guid="guidVsConanCmdSet" id="ExplorerOpenGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerRemoveId" priority="0x0100">
+      <Parent guid="guidVsConanCmdSet" id="ExplorerRemoveGroup" />
+    </CommandPlacement>
+    <CommandPlacement guid="guidVsConanCmdSet" id="ExplorerRefreshId" priority="0x0100">
+      <Parent guid="guidVsConanCmdSet" id="ExplorerRefreshGroup" />
+    </CommandPlacement>
+  </CommandPlacements>
 
   <Symbols>
     <GuidSymbol name="guidVsConanPackage" value="{b0936d89-2ca9-4bff-b436-e9b263f971a2}" />
@@ -86,6 +183,19 @@
       <IDSymbol name="SelectProfilesCommandId" value="0x0101" />
       <IDSymbol name="ShowStatusCommandId" value="0x0102" />
       <IDSymbol name="BuildWorkspaceCommandId" value="0x0103" />
+      <IDSymbol name="ConanWindowsGroup" value="0x1022" />
+      <IDSymbol name="ExplorerShowCommandId" value="0x0200" />
+      <IDSymbol name="ExplorerRefreshId" value="0x0201" />
+      <IDSymbol name="ExplorerRemoveId" value="0x0202" />
+      <IDSymbol name="ExplorerOpenFolderId" value="0x0203" />
+      <IDSymbol name="ExplorerCopyReferenceId" value="0x0204" />
+      <IDSymbol name="ExplorerCopyPathId" value="0x0205" />
+      <IDSymbol name="ExplorerToolbar" value="0x1100" />
+      <IDSymbol name="ExplorerToolbarGroup" value="0x1101" />
+      <IDSymbol name="ExplorerContextMenu" value="0x1110" />
+      <IDSymbol name="ExplorerOpenGroup" value="0x1111" />
+      <IDSymbol name="ExplorerRemoveGroup" value="0x1112" />
+      <IDSymbol name="ExplorerRefreshGroup" value="0x1113" />
     </GuidSymbol>
   </Symbols>
 

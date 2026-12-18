@@ -58,6 +58,15 @@ internal sealed class ConanController
     /// </summary>
     public bool BuildsPackagesSeparately => ConanProject.Find(_openFolder)?.BuildsPackagesSeparately == true;
 
+    /// <summary>True while VsConan installs or builds the open folder.</summary>
+    public bool IsBusy => Volatile.Read(ref _busy) != Idle;
+
+    /// <summary>
+    /// Raised (on any thread) when an install or build ends, because Conan can have added packages
+    /// to the cache.
+    /// </summary>
+    public event Action? CacheMayHaveChanged;
+
     /// <summary>Conan, run in the project folder so Conan honours a .conanrc there (see <see cref="ConanCli"/>).</summary>
     private static ConanCli Cli(ConanProject project) => new(ConanExecutable, project.RootDirectory);
 
@@ -685,6 +694,7 @@ internal sealed class ConanController
     private void ReleaseBusy(ConanProject project)
     {
         Interlocked.Exchange(ref _busy, Idle);
+        CacheMayHaveChanged?.Invoke();
         if (Interlocked.Exchange(ref _recheckAfterInstall, 0) == 1)
         {
             _package.JoinableTaskFactory

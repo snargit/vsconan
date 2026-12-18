@@ -14,7 +14,8 @@ VsConan only acts on a folder opened with **File > Open > Folder** whose root co
   (see [Conan workspaces](#conan-workspaces)).
 
 For any other folder, VsConan does nothing: it runs no Conan commands, writes no files, and
-hides the **Tools > Conan** menu. Other setups include `.sln` solutions, plain CMake projects,
+hides the commands in the **Tools > Conan** menu. The only exception is
+[Conan Explorer](#conan-explorer), which shows Conan's local cache and does not need a folder. Other setups include `.sln` solutions, plain CMake projects,
 folders with only `conan.lock` or `conandata.yml`, and folders whose conanfile or
 `CMakeLists.txt` is in a subfolder.
 
@@ -252,6 +253,66 @@ names the exact version in the presets, as `v143,version=14.44`, so Visual Studi
 Changing the profile changes the package IDs, so Conan rebuilds any dependencies it builds from
 source.
 
+## Conan Explorer
+
+The **Conan Explorer** window shows the packages in Conan's local cache. To open the window,
+select **View > Other Windows > Conan Explorer** or **Tools > Conan > Conan Explorer**. The
+window does not need an open folder.
+
+The tree has five levels:
+
+1. The recipe name, for example `fmt`.
+2. The reference: the name, the version and, if they exist, the user and the channel (for
+   example `fmt/11.0.2` or `pkg/0.1@me/dev`).
+3. The recipe revisions, with the latest revision first.
+4. The packages (binaries) of a recipe revision. Each package shows its package ID and a
+   summary of its settings, for example `Windows x86_64 msvc 195 Release shared`.
+5. The package revisions, with the latest revision first.
+
+VsConan gets the items of a level from `conan list` when you expand the level above it. Conan
+runs in the open folder, as for the other commands, so a `.conanrc` in the folder selects the
+Conan home. If no folder is open, Conan runs in your user profile folder. The top of the window
+shows the Conan home and the number of references.
+
+The details pane shows the selected item. The pane shows the reference, the revision and the
+time that Conan created the revision. For a package, the pane also shows the settings, the
+options and the requirements in the package ID. The pane also shows the cache folders of the item, from
+`conan cache path`, and the size of a package folder. To open a folder in File Explorer, click
+**Open** next to the folder. In a wide window, the details pane is at the right of the tree. In
+a tall window, the details pane is below the tree.
+
+To find a reference, type in the search box of the window. The search finds the text in any
+part of the reference. The search ignores case. If the text contains `*` or `?`, the search
+compares the full reference with the text as a wildcard pattern (for example `boost/*` or
+`*@me/*`).
+
+### Explorer commands
+
+The toolbar and the context menu have these commands. To select more than one item, use
+Ctrl+click and Shift+click.
+
+| Command | Description |
+| --- | --- |
+| **Refresh** | Reads the cache again. The tree keeps the expanded items that are still in the cache. |
+| **Open Folder in File Explorer** | Opens the cache folder of the item: the export folder of a recipe, or the package folder of a package. |
+| **Copy Folder Path** | Copies the path of the same folder. |
+| **Copy Reference** (Ctrl+C) | Copies the full references of the selected items, one on each line (for example `fmt/11.0.2#<revision>:<package ID>`). |
+| **Remove from Cache...** (Delete) | Removes the selected items from the cache with `conan remove <item> -c`. |
+
+**Remove from Cache...** asks you to confirm one time for all the selected items:
+
+- A recipe name removes all the references below it that the tree shows.
+- VsConan also removes all the revisions and packages of each item.
+- If the selection contains an item and an item inside it, VsConan removes only the outer item.
+- The Task Status Center, at the left of the status bar, shows the progress. You can cancel the
+  removal there. Conan's log goes to the **Conan** output pane.
+- VsConan does not remove items while it installs or builds the open folder.
+
+> **CAUTION:** Make sure that you select only the items to remove. You cannot undo a removal.
+> Conan downloads or builds the packages again when a project needs them.
+
+The tree refreshes after a removal, and after VsConan installs or builds the open folder.
+
 ## Automation
 
 VsConan's commands have fixed names and accept arguments. So anything that can drive Visual
@@ -441,7 +502,7 @@ To install it:
 | Path | Description |
 | --- | --- |
 | `src/VsConan.Core` | `netstandard2.0` library with no VS dependencies: Conan CLI wrapper, install orchestration, settings. |
-| `src/VsConan` | The VSIX (VSSDK, in-process, .NET Framework 4.8): package, menu commands, output pane, profile dialog. |
+| `src/VsConan` | The VSIX (VSSDK, in-process, .NET Framework 4.8): package, menu commands, output pane, profile dialog, Conan Explorer. |
 | `tests/VsConan.Core.Tests` | xUnit tests for the core library. `Category=Integration` tests need `conan` on PATH. |
 | `skills/vsconan` | The agent skill (see [Agent skill](#agent-skill)). |
 | `.claude-plugin` | Makes the repository a Claude Code plugin marketplace for the skill. |

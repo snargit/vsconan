@@ -17,4 +17,13 @@ internal static class PackageIds
     public const int SelectProfilesCommand = 0x0101;
     public const int ShowStatusCommand = 0x0102;
     public const int BuildWorkspaceCommand = 0x0103;
+
+    public const int ExplorerShowCommand = 0x0200;
+    public const int ExplorerRefresh = 0x0201;
+    public const int ExplorerRemove = 0x0202;
+    public const int ExplorerOpenFolder = 0x0203;
+    public const int ExplorerCopyReference = 0x0204;
+    public const int ExplorerCopyPath = 0x0205;
+    public const int ExplorerToolbar = 0x1100;
+    public const int ExplorerContextMenu = 0x1110;
 }

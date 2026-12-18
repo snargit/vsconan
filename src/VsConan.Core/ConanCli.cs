@@ -96,6 +96,83 @@ public sealed class ConanCli
         return folders;
     }
 
+    /// <summary>The references in the local cache (<c>conan list "*"</c>), in Conan's order.</summary>
+    public async Task<IReadOnlyList<string>> ListReferencesAsync(CancellationToken cancellationToken) =>
+        ConanPackageList.ParseReferences(await ListAsync("*", cancellationToken).ConfigureAwait(false));
+
+    /// <summary>The revisions of a recipe in the local cache, the latest first.</summary>
+    public async Task<IReadOnlyList<ConanRevision>> ListRecipeRevisionsAsync(string reference, CancellationToken cancellationToken) =>
+        ConanPackageList.ParseRecipeRevisions(await ListAsync(reference + "#*", cancellationToken).ConfigureAwait(false), reference);
+
+    /// <summary>The packages (binaries) of a recipe revision in the local cache, with their settings and options.</summary>
+    public async Task<IReadOnlyList<ConanPackageInfo>> ListPackagesAsync(ConanCacheItem recipeRevision, CancellationToken cancellationToken) =>
+        ConanPackageList.ParsePackages(await ListAsync(recipeRevision + ":*", cancellationToken).ConfigureAwait(false), recipeRevision);
+
+    /// <summary>The revisions of a package in the local cache, the latest first.</summary>
+    public async Task<IReadOnlyList<ConanRevision>> ListPackageRevisionsAsync(ConanCacheItem package, CancellationToken cancellationToken) =>
+        ConanPackageList.ParsePackageRevisions(await ListAsync(package + "#*", cancellationToken).ConfigureAwait(false), package);
+
+    /// <summary>
+    /// The cache folder of an item (<c>conan cache path</c>): the export folder of a recipe, or the
+    /// package folder of a package. <paramref name="folder"/> selects another folder:
+    /// <c>export_source</c>, <c>source</c> or <c>metadata</c>, or <c>build</c> for a package.
+    /// </summary>
+    public async Task<string> CachePathAsync(ConanCacheItem item, string? folder, CancellationToken cancellationToken)
+    {
+        var arguments = new List<string> { "cache", "path", item.ToString() };
+        if (folder is not null)
+        {
+            arguments.Add("--folder");
+            arguments.Add(folder);
+        }
+
+        var result = await RunCapturingErrorsAsync(arguments, null, cancellationToken).ConfigureAwait(false);
+        return result.StandardOutput.Trim();
+    }
+
+    /// <summary>
+    /// Removes an item, and everything it contains, from the local cache (<c>conan remove -c</c>).
+    /// A reference without a revision removes all its revisions. Conan's log goes to <paramref name="onOutput"/>.
+    /// </summary>
+    public Task RemoveAsync(ConanCacheItem item, Action<string>? onOutput, CancellationToken cancellationToken) =>
+        RunCapturingErrorsAsync(new[] { "remove", item.ToString(), "-c" }, onOutput, cancellationToken);
+
+    private async Task<string> ListAsync(string pattern, CancellationToken cancellationToken)
+    {
+        var result = await RunCapturingErrorsAsync(new[] { "list", pattern, "--format=json" }, null, cancellationToken).ConfigureAwait(false);
+        return result.StandardOutput;
+    }
+
+    /// <summary>
+    /// Runs Conan, and throws an <see cref="InvalidOperationException"/> that has the end of Conan's
+    /// log if Conan fails. stdout is returned and is not passed to <paramref name="onOutput"/>.
+    /// </summary>
+    private async Task<ProcessResult> RunCapturingErrorsAsync(
+        IReadOnlyList<string> arguments, Action<string>? onOutput, CancellationToken cancellationToken)
+    {
+        var tail = new OutputTail();
+        var result = await ProcessRunner.RunAsync(
+            Executable, arguments, WorkingDirectory,
+            line =>
+            {
+                tail.Add(line);
+                onOutput?.Invoke(line);
+            },
+            cancellationToken,
+            streamStandardOutput: false)
+            .ConfigureAwait(false);
+        if (result.ExitCode != 0)
+        {
+            var command = "conan " + string.Join(" ", arguments.Take(2));
+            var log = tail.ToString();
+            throw new InvalidOperationException(log is null
+                ? $"'{command}' failed with exit code {result.ExitCode}."
+                : $"'{command}' failed with exit code {result.ExitCode}:\n{log}");
+        }
+
+        return result;
+    }
+
     private Task<ProcessResult> RunAsync(IEnumerable<string> arguments, CancellationToken cancellationToken) =>
         ProcessRunner.RunAsync(Executable, arguments, WorkingDirectory, null, cancellationToken);
 
