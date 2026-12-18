@@ -131,6 +131,7 @@
         <Parent guid="guidVsConanCmdSet" id="ExplorerToolbarGroup" />
         <Icon guid="ImageCatalogGuid" id="Copy" />
         <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>TextChanges</CommandFlag>
         <Strings>
           <ButtonText>Copy Reference</ButtonText>
         </Strings>
@@ -141,6 +142,17 @@
         <CommandFlag>IconIsMoniker</CommandFlag>
         <Strings>
           <ButtonText>Copy Folder Path</ButtonText>
+        </Strings>
+      </Button>
+      <!-- Only on the context menu, for a profile. -->
+      <Button guid="guidVsConanCmdSet" id="ExplorerOpenProfileId" priority="0x0050" type="Button">
+        <Parent guid="guidVsConanCmdSet" id="ExplorerOpenGroup" />
+        <Icon guid="ImageCatalogGuid" id="EditDocument" />
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <Strings>
+          <ButtonText>Open Profile</ButtonText>
         </Strings>
       </Button>
       <Button guid="guidVsConanCmdSet" id="ExplorerRemoveId" priority="0x0400" type="Button">
@@ -190,6 +202,7 @@
       <IDSymbol name="ExplorerOpenFolderId" value="0x0203" />
       <IDSymbol name="ExplorerCopyReferenceId" value="0x0204" />
       <IDSymbol name="ExplorerCopyPathId" value="0x0205" />
+      <IDSymbol name="ExplorerOpenProfileId" value="0x0206" />
       <IDSymbol name="ExplorerToolbar" value="0x1100" />
       <IDSymbol name="ExplorerToolbarGroup" value="0x1101" />
       <IDSymbol name="ExplorerContextMenu" value="0x1110" />

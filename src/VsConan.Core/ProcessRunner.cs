@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text;
@@ -82,9 +83,20 @@ internal static class ProcessRunner
         };
         process.Exited += (_, _) =>
         {
-            // The parameterless overload waits for the redirected streams to drain.
-            process.WaitForExit();
-            exited.TrySetResult(process.ExitCode);
+            // .NET Framework can raise Exited twice: once from HasExited (in TryKill, as a cancellation
+            // arrives when the process exits) and again from the wait callback, after this method has
+            // disposed the process. An exception here is on a thread-pool thread and ends Visual Studio,
+            // so it must not escape. The second call changes nothing, because the task is already complete.
+            try
+            {
+                // The parameterless overload waits for the redirected streams to drain.
+                process.WaitForExit();
+                exited.TrySetResult(process.ExitCode);
+            }
+            catch (Exception ex)
+            {
+                exited.TrySetException(ex);
+            }
         };
 
         process.Start();
@@ -155,7 +167,11 @@ internal static class ProcessRunner
         }
         catch (InvalidOperationException)
         {
-            // Already exited.
+            // Already exited, or already disposed.
+        }
+        catch (Win32Exception)
+        {
+            // The process is terminating, or access is denied.
         }
     }
 }

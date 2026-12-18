@@ -20,11 +20,17 @@ using Task = System.Threading.Tasks.Task;
 namespace VsConan.Explorer;
 
 /// <summary>
-/// The state and the actions of the Conan Explorer tool window: the local cache as a tree of recipe
-/// names, references, recipe revisions, packages and package revisions, the details of the
-/// selected node, and the commands on the selection. Conan runs in the open folder, as for the
-/// other VsConan commands, so a .conanrc there selects the Conan home. With no folder open, it
-/// runs in the user's profile folder. Members that are not async are for the UI thread.
+/// The state and the actions of the Conan Explorer tool window, the details of the selected node,
+/// and the commands on the selection. The tree has three groups:
+/// <list type="bullet">
+/// <item>This Folder: for a Conan project, the dependency graph of the last install of each host
+/// profile, from .vs/VsConan/graphs.json (see <see cref="InstallGraphStore"/>).</item>
+/// <item>Profiles: the profiles in the Conan home.</item>
+/// <item>Local Cache: recipe names, references, recipe revisions, packages and package revisions.</item>
+/// </list>
+/// Conan runs in the open folder, as for the other VsConan commands, so a .conanrc there selects
+/// the Conan home. With no folder open, it runs in the user's profile folder. Members that are not
+/// async are for the UI thread.
 /// </summary>
 internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
 {
@@ -34,9 +40,14 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     private readonly ConanOutputPane _output;
     private readonly ConanController _controller;
     private readonly Dictionary<string, ExplorerNode> _names = new(StringComparer.Ordinal);
+    private readonly ExplorerNode _folderGroup;
+    private readonly ExplorerNode _profilesGroup;
+    private readonly ExplorerNode _cacheGroup;
 
     private string? _folder;
     private string? _home;
+    private FolderInfo? _folderInfo;
+    private int _referenceCount;
     private string? _search;
     private bool _started;
     private bool _removing;
@@ -46,7 +57,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     private ExplorerNode? _primary;
     private NodeDetails? _detailsContent;
     private string _homeText = "Conan home: (not known yet)";
-    private string _statusText = string.Empty;
+    private string? _statusText;
     private string? _errorText;
 
     public ConanExplorer(AsyncPackage package, ConanOutputPane output, ConanController controller)
@@ -54,10 +65,15 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         _package = package;
         _output = output;
         _controller = controller;
+        _folderGroup = ExplorerNode.Group(this, "group:folder", "This Folder", KnownMonikers.FolderOpened);
+        _profilesGroup = ExplorerNode.Group(this, "group:profiles", "Profiles", KnownMonikers.Settings);
+        _cacheGroup = ExplorerNode.Group(this, "group:cache", "Local Cache", KnownMonikers.Cache);
+        Roots.Add(_profilesGroup);
+        Roots.Add(_cacheGroup);
         _controller.CacheMayHaveChanged += () => _package.JoinableTaskFactory.RunAsync(RefreshIfStartedAsync).FileAndForget("VsConan/ExplorerRefresh");
     }
 
-    /// <summary>The recipe names that match the search.</summary>
+    /// <summary>The groups: This Folder (for a Conan project only), Profiles and Local Cache.</summary>
     public ObservableCollection<ExplorerNode> Roots { get; } = new();
 
     public string HomeText
@@ -66,7 +82,8 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         private set => Set(ref _homeText, value);
     }
 
-    public string StatusText
+    /// <summary>Progress text above the tree, such as "Reading the Conan cache...". Null when there is none.</summary>
+    public string? StatusText
     {
         get => _statusText;
         private set => Set(ref _statusText, value);
@@ -88,7 +105,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     public IReadOnlyList<ExplorerNode> Selection => _selection;
 
     /// <summary>The number of references that match the search, for the search box.</summary>
-    public uint MatchCount => (uint)Roots.Sum(name => name.Children.Count);
+    public uint MatchCount => (uint)_cacheGroup.Children.Where(name => name.Kind == NodeKind.Name).Sum(name => name.Children.Count);
 
     private ConanCli Cli => new(ConanExecutable, _folder ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
@@ -114,8 +131,8 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     }
 
     /// <summary>
-    /// Lists the cache again. Nodes for items that are still in the cache keep their expanded state,
-    /// and expanded nodes load their children again.
+    /// Reads the install graphs of the folder, the profiles and the cache again. Nodes for items that
+    /// are still there keep their expanded state, and expanded nodes load their children again.
     /// </summary>
     public async Task RefreshAsync()
     {
@@ -124,14 +141,30 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         _refresh = CancellationTokenSource.CreateLinkedTokenSource(_package.DisposalToken);
         var cancellationToken = _refresh.Token;
         var cli = Cli;
+        var folder = _folder;
         StatusText = "Reading the Conan cache...";
+
+        // The folder does not need Conan, so show it even if Conan fails.
+        var folderInfo = await Task.Run(() => ReadFolder(folder), cancellationToken);
+        _folderInfo = folderInfo;
+        ShowFolder(folderInfo);
 
         try
         {
-            var (home, references) = await Task.Run(async () =>
+            var (home, profiles, references) = await Task.Run(async () =>
             {
                 var conanHome = await cli.ConfigHomeAsync(cancellationToken).ConfigureAwait(false);
-                return (conanHome, await cli.ListReferencesAsync(cancellationToken).ConfigureAwait(false));
+                IReadOnlyList<ExplorerNode> profileNodes;
+                try
+                {
+                    profileNodes = (await cli.ListProfilesAsync(cancellationToken).ConfigureAwait(false)).Select(ExplorerNode.Profile).ToList();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    profileNodes = new[] { ExplorerNode.Message(Describe(ex), KnownMonikers.StatusError) };
+                }
+
+                return (conanHome, profileNodes, await cli.ListReferencesAsync(cancellationToken).ConfigureAwait(false));
             }, cancellationToken);
 
             await _package.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
@@ -139,16 +172,22 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
             HomeText = "Conan home: " + home;
             if (!string.Equals(home, _home, StringComparison.OrdinalIgnoreCase))
             {
-                // Another cache: nothing in the tree applies.
+                // Another Conan home: nothing in the cache or the profiles applies.
                 _home = home;
                 _names.Clear();
-                Roots.Clear();
-                SetSelection(null, Array.Empty<ExplorerNode>());
+                _cacheGroup.Children.Clear();
+                _profilesGroup.Children.Clear();
+                PruneSelection(showDetails: false);
             }
 
+            _profilesGroup.MergeChildren(profiles);
+            var profileCount = profiles.Count(node => node.Kind == NodeKind.Profile);
+            _profilesGroup.SetDetail(profileCount == 0 && profiles.Count > 0 ? null : ExplorerNode.Count(profileCount, "profile"));
+
             MergeReferences(references);
+            _referenceCount = references.Count;
             ApplySearch(_search);
-            StatusText = references.Count == 1 ? "1 reference" : $"{references.Count} references";
+            StatusText = null;
             PruneSelection(showDetails: true);
         }
         catch (OperationCanceledException)
@@ -157,9 +196,107 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         catch (Exception ex)
         {
             await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
-            StatusText = string.Empty;
+            StatusText = null;
             ErrorText = Describe(ex);
         }
+    }
+
+    /// <summary>The Conan project of the open folder, its settings and its install graphs.</summary>
+    private sealed class FolderInfo
+    {
+        public FolderInfo(ConanProject project, VsConanSettings settings, InstallGraphStore graphs)
+        {
+            Project = project;
+            Settings = settings;
+            Graphs = graphs;
+        }
+
+        public ConanProject Project { get; }
+
+        public VsConanSettings Settings { get; }
+
+        public InstallGraphStore Graphs { get; }
+    }
+
+    private static FolderInfo? ReadFolder(string? folder)
+    {
+        var project = folder is null ? null : ConanProject.Find(folder);
+        if (project is null) return null;
+
+        VsConanSettings settings;
+        try
+        {
+            settings = VsConanSettings.Load(project.RootDirectory);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Newtonsoft.Json.JsonException)
+        {
+            settings = new VsConanSettings();
+        }
+
+        return new FolderInfo(project, settings, InstallGraphStore.Load(project.RootDirectory));
+    }
+
+    /// <summary>Shows This Folder for a Conan project, with a node for each host profile, or takes it away.</summary>
+    private void ShowFolder(FolderInfo? info)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var groups = new List<ExplorerNode>();
+        if (info is not null)
+        {
+            groups.Add(_folderGroup);
+            _folderGroup.SetDetail(Path.GetFileName(info.Project.RootDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)));
+            _folderGroup.MergeChildren(FolderNodes(info));
+        }
+
+        groups.Add(_profilesGroup);
+        groups.Add(_cacheGroup);
+        ExplorerNode.Merge(Roots, groups);
+        PruneSelection(showDetails: true);
+    }
+
+    private IReadOnlyList<ExplorerNode> FolderNodes(FolderInfo info)
+    {
+        if (info.Project.BuildsPackagesSeparately)
+        {
+            return new[]
+            {
+                ExplorerNode.Message("Conan does not report the dependency graph of a workspace whose packages build separately.", KnownMonikers.StatusInformation),
+            };
+        }
+
+        var profiles = info.Settings.HostProfiles.Distinct(StringComparer.Ordinal).ToList();
+        if (profiles.Count == 0)
+        {
+            return new[] { ExplorerNode.Message("Not installed. Use Tools > Conan > Install Dependencies.", KnownMonikers.StatusInformation) };
+        }
+
+        return profiles
+            .Select(profile =>
+            {
+                info.Graphs.Profiles.TryGetValue(profile, out var installed);
+                return ExplorerNode.InstalledProfile(this, profile, installed, installed?.Graph.Root is { } root
+                    ? _ => Task.FromResult(DependencyNodes(installed.Graph, root))
+                    : null);
+            })
+            .ToList();
+    }
+
+    /// <summary>The direct dependencies of <paramref name="parent"/> in the graph. Each one loads its own dependencies when it expands.</summary>
+    private IReadOnlyList<ExplorerNode> DependencyNodes(InstallGraph graph, InstallGraphNode parent)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var nodes = new List<ExplorerNode>();
+        foreach (var requirement in parent.Requires)
+        {
+            if (graph.Find(requirement.Node) is not { } node) continue;
+
+            var key = "dependency:" + node.Reference + (requirement.Build ? ":build" : string.Empty) + (requirement.Test ? ":test" : string.Empty);
+            if (!keys.Add(key)) key += ":" + node.Id;
+            nodes.Add(ExplorerNode.Dependency(this, key, node, requirement,
+                node.Requires.Count == 0 ? null : _ => Task.FromResult(DependencyNodes(graph, node))));
+        }
+
+        return nodes;
     }
 
     private void MergeReferences(IReadOnlyList<string> references)
@@ -185,11 +322,16 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         }
     }
 
-    /// <summary>Shows the references that match <paramref name="search"/> (see <see cref="ConanPackageList.Matches"/>).</summary>
+    /// <summary>
+    /// Shows the references in Local Cache that match <paramref name="search"/> (see
+    /// <see cref="ConanPackageList.Matches"/>). The search does not apply to This Folder or Profiles.
+    /// </summary>
     public void ApplySearch(string? search)
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         _search = string.IsNullOrWhiteSpace(search) ? null : search;
         var names = new List<ExplorerNode>();
+        var matches = 0;
         foreach (var name in _names.Values.OrderBy(node => node.Key, StringComparer.OrdinalIgnoreCase))
         {
             var references = name.AllReferences.Where(node => ConanPackageList.Matches(node.Key, _search)).ToList();
@@ -198,10 +340,21 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
             ExplorerNode.Merge(name.Children, references);
             if (_search is not null) name.IsExpanded = true;
             names.Add(name);
+            matches += references.Count;
         }
 
-        ExplorerNode.Merge(Roots, names);
+        if (names.Count == 0 && _home is not null)
+        {
+            names.Add(ExplorerNode.Message(
+                _search is null ? "The cache has no packages." : "No references match the search.", KnownMonikers.StatusInformation));
+        }
+
+        _cacheGroup.MergeChildren(names);
+        _cacheGroup.SetDetail(_home is null ? null
+            : _search is null ? ExplorerNode.Count(_referenceCount, "reference")
+            : $"{matches} of {ExplorerNode.Count(_referenceCount, "reference")}");
         RaisePropertyChanged(nameof(MatchCount));
+        PruneSelection(showDetails: false);
     }
 
     void IExplorerNodeOwner.OnExpanded(ExplorerNode node)
@@ -249,6 +402,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
 
     private static string EmptyText(NodeKind kind) => kind switch
     {
+        NodeKind.InstalledProfile => "No dependencies",
         NodeKind.Reference => "No recipe revisions",
         NodeKind.RecipeRevision => "No packages (binaries) for this revision",
         _ => "No package revisions",
@@ -294,7 +448,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
     {
         ThreadHelper.ThrowIfNotOnUIThread();
         foreach (var node in _selection) node.IsInSelection = false;
-        _selection = selection.Where(node => node.IsCacheItem).Distinct().ToList();
+        _selection = selection.Where(node => node.IsSelectable).Distinct().ToList();
         foreach (var node in _selection) node.IsInSelection = true;
 
         _primary = primary;
@@ -343,10 +497,26 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
             return;
         }
 
-        if (node is null || !node.IsCacheItem)
+        if (node is null || !node.IsSelectable)
         {
             Details = null;
             return;
+        }
+
+        switch (node.Kind)
+        {
+            case NodeKind.Group:
+                Details = GroupDetails(node);
+                return;
+            case NodeKind.InstalledProfile:
+                Details = InstalledProfileDetails(node);
+                return;
+            case NodeKind.Dependency:
+                ShowDependencyDetails(node);
+                return;
+            case NodeKind.Profile:
+                ShowProfileDetails(node);
+                return;
         }
 
         var folders = new List<(DetailRow Row, ConanCacheItem Item, string? Folder)>();
@@ -410,6 +580,188 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
             _package.JoinableTaskFactory.RunAsync(() => FillFoldersAsync(node, folders, size, _details.Token)).FileAndForget("VsConan/ExplorerDetails");
         }
     }
+
+    private NodeDetails GroupDetails(ExplorerNode node)
+    {
+        var rows = new List<DetailRow>();
+        if (node == _folderGroup && _folderInfo is { } info)
+        {
+            rows.Add(PathRow("Folder", info.Project.RootDirectory));
+            rows.Add(new DetailRow("Kind", info.Project.Kind switch
+            {
+                ConanProjectKind.Workspace => "Conan workspace",
+                ConanProjectKind.WorkspacePackages => "Conan workspace whose packages build separately",
+                _ => "Conan project",
+            }));
+            rows.Add(new DetailRow("Host profiles", info.Settings.HostProfiles.Count == 0 ? "(not selected)" : string.Join(", ", info.Settings.HostProfiles)));
+            rows.Add(new DetailRow("Build profile", info.Settings.BuildProfile));
+        }
+        else if (_home is not null)
+        {
+            if (node == _profilesGroup)
+            {
+                rows.Add(PathRow("Folder", Path.Combine(_home, "profiles")));
+                rows.Add(new DetailRow("Profiles", node.Children.Count(child => child.Kind == NodeKind.Profile).ToString(CultureInfo.CurrentCulture)));
+            }
+            else
+            {
+                rows.Add(PathRow("Conan home", _home));
+                rows.Add(new DetailRow("References", _referenceCount.ToString(CultureInfo.CurrentCulture)));
+            }
+        }
+
+        return new NodeDetails(node.Label, "Group", new[] { new DetailSection(node.Label, rows) });
+    }
+
+    private static NodeDetails InstalledProfileDetails(ExplorerNode node)
+    {
+        var rows = new List<DetailRow> { new("Host profile", node.ProfileName!) };
+        var sections = new List<DetailSection>();
+        if (node.Installed is { } installed)
+        {
+            var packages = installed.Graph.Packages.ToList();
+            rows.Add(new DetailRow("Build profile", installed.BuildProfile));
+            rows.Add(new DetailRow("Installed", installed.Installed.ToLocalTime().ToString("f", CultureInfo.CurrentCulture)));
+            rows.Add(new DetailRow("Packages", packages.Count.ToString(CultureInfo.CurrentCulture)));
+            sections.Add(new DetailSection("Install", rows));
+            sections.Add(new DetailSection("Packages by state", packages
+                .GroupBy(package => package.State)
+                .OrderByDescending(group => group.Count())
+                .Select(group => new DetailRow(group.Key.Length == 0 ? "(not known)" : group.Key, group.Count().ToString(CultureInfo.CurrentCulture)))));
+        }
+        else
+        {
+            rows.Add(new DetailRow("Installed", "No. Use Tools > Conan > Install Dependencies."));
+            sections.Add(new DetailSection("Install", rows));
+        }
+
+        return new NodeDetails(node.ProfileName!, KindText(node.Kind), sections);
+    }
+
+    private void ShowDependencyDetails(ExplorerNode node)
+    {
+        var package = node.GraphNode!;
+        var requirement = node.Requirement!;
+        var rows = new List<DetailRow> { new("Reference", package.Reference) };
+        void Add(List<DetailRow> list, string name, string? value)
+        {
+            if (!string.IsNullOrEmpty(value)) list.Add(new DetailRow(name, value!));
+        }
+
+        Add(rows, "Recipe revision", package.RecipeRevision);
+        Add(rows, "Package ID", package.PackageId);
+        Add(rows, "Package revision", package.PackageRevision);
+        Add(rows, "Package type", package.PackageType);
+        Add(rows, "License", package.License);
+        Add(rows, "Description", package.Description);
+
+        var install = new List<DetailRow>();
+        Add(install, "State", package.State);
+        Add(install, "Recipe", package.Recipe);
+        Add(install, "Recipe remote", package.Remote);
+        Add(install, "Binary remote", package.BinaryRemote);
+        Add(install, "Context", package.Context);
+        install.Add(new DetailRow("Required as", requirement.Build ? "Tool requirement" : requirement.Test ? "Test requirement" : "Requirement"));
+
+        var sections = new List<DetailSection>
+        {
+            new("Package", rows),
+            new("Install", install),
+            new("Settings", package.Settings.Select(pair => new DetailRow(pair.Key, pair.Value))),
+            new("Options", package.Options.Select(pair => new DetailRow(pair.Key, pair.Value))),
+        };
+
+        var folders = new List<(DetailRow Row, ConanCacheItem Item, string? Folder)>();
+        DetailRow? size = null;
+        if (node.FolderItem is { } item)
+        {
+            var isPackage = item.PackageId is not null;
+            var folder = new DetailRow(isPackage ? "Package" : "Recipe", "...", isFolder: true);
+            folders.Add((folder, item, null));
+            var folderRows = new List<DetailRow> { folder };
+            if (isPackage)
+            {
+                size = new DetailRow("Size", "...");
+                folderRows.Add(size);
+            }
+
+            sections.Add(new DetailSection("Folders in the cache", folderRows));
+        }
+        else if (package.IsEditable)
+        {
+            sections.Add(new DetailSection("Folders in the cache", new[] { new DetailRow("Package", "(editable: not in the cache)") }));
+        }
+
+        Details = new NodeDetails(package.Reference, KindText(node.Kind), sections);
+        if (folders.Count > 0)
+        {
+            _package.JoinableTaskFactory.RunAsync(() => FillFoldersAsync(node, folders, size, _details.Token)).FileAndForget("VsConan/ExplorerDetails");
+        }
+    }
+
+    /// <summary>
+    /// Shows the file and the contents of a profile, as Conan resolves them. Conan gets them after the
+    /// details show. The values of the environment, and values that can be secrets, are not shown
+    /// (see <see cref="ConanProfileInfo"/>), because automation can read the details pane.
+    /// </summary>
+    private void ShowProfileDetails(ExplorerNode node)
+    {
+        var name = node.ProfileName!;
+        var file = new DetailRow("File", "...", isFolder: true);
+        Details = new NodeDetails(name, KindText(node.Kind), new[]
+        {
+            new DetailSection("Profile", new[] { file, new DetailRow("Contents", "Reading the profile...") }),
+        });
+
+        var cancellationToken = _details.Token;
+        var cli = Cli;
+        _package.JoinableTaskFactory.RunAsync(async () =>
+        {
+            string? path = null;
+            ConanProfileInfo? profile = null;
+            string? error = null;
+            try
+            {
+                path = await CachedAsync(node, "profile:path", () => cli.ProfilePathAsync(name, cancellationToken));
+                var json = await CachedAsync(node, "profile:show", () => cli.ShowProfilesAsync(name, name, cancellationToken));
+                profile = ConanProfileInfo.Parse(json);
+                if (profile is null) error = "Conan gave no contents for the profile.";
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                error = Describe(ex);
+            }
+
+            await _package.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+            var fileRow = path is null ? new DetailRow("File", "(not known)") : PathRow("File", path);
+            var sections = new List<DetailSection>
+            {
+                new("Profile", error is null ? new[] { fileRow } : new[] { fileRow, new DetailRow("Problem", error) }),
+            };
+            if (profile is not null)
+            {
+                DetailSection Section(string header, IEnumerable<KeyValuePair<string, string>> pairs) =>
+                    new(header, pairs.Select(pair => new DetailRow(pair.Key, pair.Value)));
+
+                sections.Add(Section("Settings", profile.Settings));
+                sections.Add(Section("Package settings", profile.PackageSettings));
+                sections.Add(Section("Options", profile.Options));
+                sections.Add(Section("Tool requirements", profile.ToolRequires));
+                sections.Add(Section("Configuration", profile.Conf));
+                sections.Add(Section("Environment (names only)", profile.Environment));
+            }
+
+            Details = new NodeDetails(name, KindText(node.Kind), sections);
+        }).FileAndForget("VsConan/ExplorerDetails");
+    }
+
+    /// <summary>A folder or a file that is already known. The "Open" link shows if it exists.</summary>
+    private static DetailRow PathRow(string name, string path) =>
+        new(name, path, isFolder: true) { CanOpen = Directory.Exists(path) || File.Exists(path) };
 
     private static IEnumerable<DetailRow> ReferenceRows(ConanCacheItem item)
     {
@@ -510,6 +862,10 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
 
     private static string KindText(NodeKind kind) => kind switch
     {
+        NodeKind.Group => "Group",
+        NodeKind.InstalledProfile => "Install of the folder for a host profile",
+        NodeKind.Dependency => "Package in the dependency graph",
+        NodeKind.Profile => "Profile",
         NodeKind.Name => "Recipe name",
         NodeKind.Reference => "Recipe",
         NodeKind.RecipeRevision => "Recipe revision",
@@ -518,21 +874,65 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         _ => string.Empty,
     };
 
-    private static string Describe(ExplorerNode node) => node.Kind == NodeKind.Name ? node.Key : node.Item!.ToString();
+    private static string Describe(ExplorerNode node) => node.CopyText ?? node.Label;
 
-    // The commands. The selection is a node of each kind, in any mix.
+    // The commands. The selection can have nodes of each kind, in any mix. Each command acts only on
+    // a selection of nodes that it applies to.
 
-    public bool CanRemove => !_removing && _selection.Count > 0;
+    /// <summary>True when the selection has only items in Local Cache.</summary>
+    public bool CanRemove => !_removing && _selection.Count > 0 && _selection.All(node => node.IsCacheItem);
 
-    public bool CanOpenFolder => _selection.Count == 1 && _selection[0].Kind != NodeKind.Name;
+    public bool CanOpenFolder => _selection.Count == 1 && _selection[0].FolderItem is not null;
 
-    public bool CanCopyReference => _selection.Count > 0;
+    public bool CanCopyReference => _selection.Count > 0 && _selection.All(node => node.CopyText is not null);
 
-    /// <summary>Copies the references of the selected items, one on each line.</summary>
+    /// <summary>True when the selection is one profile, which Open Profile opens in the editor.</summary>
+    public bool CanOpenProfile => _selection.Count == 1 && _selection[0].ProfileName is not null;
+
+    /// <summary>The text of the Copy command: "Copy Name" for profiles, otherwise "Copy Reference".</summary>
+    public string CopyCommandText =>
+        _selection.Count > 0 && _selection.All(node => node.Kind is NodeKind.Profile or NodeKind.InstalledProfile) ? "Copy Name" : "Copy Reference";
+
+    /// <summary>Copies the references of the selected items, or the names of the selected profiles, one on each line.</summary>
     public void CopyReference()
     {
         if (!CanCopyReference) return;
-        Clipboard.SetText(string.Join(Environment.NewLine, _selection.Select(Describe)));
+        Clipboard.SetText(string.Join(Environment.NewLine, _selection.Select(node => node.CopyText)));
+    }
+
+    /// <summary>Opens the file of the selected profile in the editor.</summary>
+    public async Task OpenProfileAsync()
+    {
+        await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
+        if (!CanOpenProfile) return;
+
+        var node = _selection[0];
+        var cli = Cli;
+        try
+        {
+            var path = await CachedAsync(node, "profile:path", () => cli.ProfilePathAsync(node.ProfileName!, _package.DisposalToken));
+            await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
+            if (File.Exists(path))
+            {
+                VsShellUtilities.OpenDocument(_package, path);
+                return;
+            }
+
+            await ShowMessageAsync($"The file '{path}' does not exist.", OLEMSGICON.OLEMSGICON_INFO);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await ShowMessageAsync(Describe(ex), OLEMSGICON.OLEMSGICON_WARNING);
+        }
+    }
+
+    /// <summary>A double-click on a node: a profile opens in the editor. Other nodes expand or collapse, as usual.</summary>
+    public bool Activate(ExplorerNode node)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (node.Kind != NodeKind.Profile) return false;
+        _package.JoinableTaskFactory.RunAsync(OpenProfileAsync).FileAndForget("VsConan/ExplorerOpenProfile");
+        return true;
     }
 
     /// <summary>Opens the cache folder of the selected item (the export folder of a recipe) in File Explorer.</summary>
@@ -541,6 +941,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         var path = await SelectedFolderAsync();
         if (path is not null)
         {
+            await _package.JoinableTaskFactory.SwitchToMainThreadAsync();
             OpenPath(path);
         }
     }
@@ -555,8 +956,16 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         }
     }
 
+    /// <summary>Opens a folder in File Explorer, or a file in the editor.</summary>
     public void OpenPath(string path)
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (File.Exists(path))
+        {
+            VsShellUtilities.OpenDocument(_package, path);
+            return;
+        }
+
         if (!Directory.Exists(path)) return;
         Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"") { UseShellExecute = false });
     }
@@ -570,7 +979,7 @@ internal sealed class ConanExplorer : ObservableObject, IExplorerNodeOwner
         var cli = Cli;
         try
         {
-            var path = await CachedAsync(node, "path:", () => cli.CachePathAsync(node.Item!, null, _package.DisposalToken));
+            var path = await CachedAsync(node, "path:", () => cli.CachePathAsync(node.FolderItem!, null, _package.DisposalToken));
             if (Directory.Exists(path)) return path;
             await ShowMessageAsync($"The folder '{path}' does not exist.", OLEMSGICON.OLEMSGICON_INFO);
         }

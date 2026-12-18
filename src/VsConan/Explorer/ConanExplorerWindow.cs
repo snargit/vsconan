@@ -11,7 +11,7 @@ namespace VsConan.Explorer;
 
 /// <summary>
 /// The Conan Explorer tool window. Its toolbar and context menu are in VsConanPackage.vsct. The
-/// search box filters the references in the tree.
+/// search box filters the references under Local Cache.
 /// </summary>
 [Guid(WindowGuidString)]
 public sealed class ConanExplorerWindow : ToolWindowPane
@@ -73,7 +73,7 @@ public sealed class ConanExplorerWindow : ToolWindowPane
     public override void ProvideSearchSettings(IVsUIDataSource pSearchSettings)
     {
         Utilities.SetValue(pSearchSettings, SearchSettingsDataSource.SearchStartTypeProperty.Name, (uint)VSSEARCHSTARTTYPE.SST_INSTANT);
-        Utilities.SetValue(pSearchSettings, SearchSettingsDataSource.SearchWatermarkProperty.Name, "Search references (* and ? are wildcards)");
+        Utilities.SetValue(pSearchSettings, SearchSettingsDataSource.SearchWatermarkProperty.Name, "Search the local cache (* and ? are wildcards)");
     }
 
     private void ShowContextMenu(System.Windows.Point screenPoint)

@@ -24,6 +24,7 @@ internal static class PackageIds
     public const int ExplorerOpenFolder = 0x0203;
     public const int ExplorerCopyReference = 0x0204;
     public const int ExplorerCopyPath = 0x0205;
+    public const int ExplorerOpenProfile = 0x0206;
     public const int ExplorerToolbar = 0x1100;
     public const int ExplorerContextMenu = 0x1110;
 }

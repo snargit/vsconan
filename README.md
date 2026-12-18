@@ -255,11 +255,73 @@ source.
 
 ## Conan Explorer
 
-The **Conan Explorer** window shows the packages in Conan's local cache. To open the window,
-select **View > Other Windows > Conan Explorer** or **Tools > Conan > Conan Explorer**. The
-window does not need an open folder.
+The **Conan Explorer** window shows the Conan packages of the open folder, the Conan profiles
+and the packages in Conan's local cache. To open the window, select **View > Other Windows >
+Conan Explorer** or **Tools > Conan > Conan Explorer**. The window does not need an open folder.
 
-The tree has five levels:
+The tree has three groups:
+
+- **This Folder**: the dependencies of the open folder, for each host profile. This group is
+  available only when the open folder is a Conan project.
+- **Profiles**: the profiles in the Conan home.
+- **Local Cache**: the packages in Conan's local cache.
+
+Conan runs in the open folder, as for the other commands, so a `.conanrc` in the folder selects
+the Conan home. If no folder is open, Conan runs in your user profile folder. The top of the
+window shows the Conan home.
+
+The details pane shows the selected item. In a wide window, the details pane is at the right of
+the tree. In a tall window, the details pane is below the tree. Next to a folder or a file that
+exists, the pane shows an **Open** link. Click **Open** to open the folder in File Explorer, or
+to open the file in the editor.
+
+### This Folder
+
+This Folder has an item for each host profile in the settings of the folder. Below each
+profile item, the tree shows the dependency graph of the last successful install for that
+profile. The direct dependencies of the folder are at the first level. Expand a dependency to
+see its own dependencies.
+
+Each dependency shows its reference and what the install did for its binary. For example, the
+binary was in the cache, Conan downloaded it, or Conan built it. The tree also shows if the
+dependency is a tool requirement or a test requirement.
+
+VsConan records the graph when an install is successful. VsConan keeps the graph in
+`.vs/VsConan/graphs.json` in the folder. This file has the references, the revisions, the
+package IDs, the settings and the options of the packages. It does not have URLs, folders,
+environment values or configuration values. If a profile has no successful install, the tree
+shows "not installed" for that profile.
+
+The details pane shows this information:
+
+- For a profile item: the host profile, the build profile, the time of the install and the
+  number of packages in each state.
+- For a dependency: the reference, the package ID, the settings and the options. If the package
+  is in the cache, the pane also shows its cache folders and the size of the package folder.
+
+Conan does not report the dependency graph of a workspace whose packages build separately (see
+[Conan workspaces](#conan-workspaces)). For this type of workspace, This Folder shows a message
+and no graph.
+
+### Profiles
+
+Profiles has an item for each profile that `conan profile list` shows. The details pane shows
+the profile as Conan resolves it for an install, from `conan profile show`. The pane shows the
+file of the profile, the settings, the settings for some packages only, the options, the tool
+requirements and the configuration.
+
+> **Note:** Agents and other tools can read the details pane through UI automation. Thus, the
+> pane does not show the values of environment variables. It shows only their names. The pane
+> also hides configuration values whose names contain `password`, `secret`, `token`,
+> `credential`, `api_key`, `private_key` or `auth`. It also hides values that contain a URL
+> with a user name and a password.
+
+To open a profile in the editor, double-click the profile, or select the profile and push
+Enter.
+
+### Local Cache
+
+Local Cache has five levels:
 
 1. The recipe name, for example `fmt`.
 2. The reference: the name, the version and, if they exist, the user and the channel (for
@@ -269,22 +331,18 @@ The tree has five levels:
    summary of its settings, for example `Windows x86_64 msvc 195 Release shared`.
 5. The package revisions, with the latest revision first.
 
-VsConan gets the items of a level from `conan list` when you expand the level above it. Conan
-runs in the open folder, as for the other commands, so a `.conanrc` in the folder selects the
-Conan home. If no folder is open, Conan runs in your user profile folder. The top of the window
-shows the Conan home and the number of references.
+VsConan gets the items of a level from `conan list` when you expand the level above it. The
+Local Cache item shows the number of references.
 
-The details pane shows the selected item. The pane shows the reference, the revision and the
-time that Conan created the revision. For a package, the pane also shows the settings, the
-options and the requirements in the package ID. The pane also shows the cache folders of the item, from
-`conan cache path`, and the size of a package folder. To open a folder in File Explorer, click
-**Open** next to the folder. In a wide window, the details pane is at the right of the tree. In
-a tall window, the details pane is below the tree.
+For a cache item, the details pane shows the reference, the revision and the time that Conan
+created the revision. For a package, the pane also shows the settings, the options and the
+requirements in the package ID. The pane also shows the cache folders of the item, from
+`conan cache path`, and the size of a package folder.
 
-To find a reference, type in the search box of the window. The search finds the text in any
-part of the reference. The search ignores case. If the text contains `*` or `?`, the search
-compares the full reference with the text as a wildcard pattern (for example `boost/*` or
-`*@me/*`).
+To find a reference in Local Cache, type in the search box of the window. The search applies
+only to Local Cache. The search finds the text in any part of the reference, and ignores case.
+If the text contains `*` or `?`, the search compares the full reference with the text as a
+wildcard pattern (for example `boost/*` or `*@me/*`).
 
 ### Explorer commands
 
@@ -293,11 +351,12 @@ Ctrl+click and Shift+click.
 
 | Command | Description |
 | --- | --- |
-| **Refresh** | Reads the cache again. The tree keeps the expanded items that are still in the cache. |
+| **Refresh** | Reads the install graphs of the folder, the profiles and the cache again. The tree keeps the expanded items that are still there. |
+| **Open Profile** | Opens the file of the selected profile in the editor. This command is available only for a profile. |
 | **Open Folder in File Explorer** | Opens the cache folder of the item: the export folder of a recipe, or the package folder of a package. |
 | **Copy Folder Path** | Copies the path of the same folder. |
-| **Copy Reference** (Ctrl+C) | Copies the full references of the selected items, one on each line (for example `fmt/11.0.2#<revision>:<package ID>`). |
-| **Remove from Cache...** (Delete) | Removes the selected items from the cache with `conan remove <item> -c`. |
+| **Copy Reference** (Ctrl+C) | Copies the full references of the selected items, one on each line (for example `fmt/11.0.2#<revision>:<package ID>`). For profiles, the command is **Copy Name**, and it copies the names of the profiles. |
+| **Remove from Cache...** (Delete) | Removes the selected items from the cache with `conan remove <item> -c`. This command is available only for items in Local Cache. |
 
 **Remove from Cache...** asks you to confirm one time for all the selected items:
 

@@ -39,6 +39,7 @@ internal partial class ConanExplorerControl : UserControl
         Tree.PreviewMouseRightButtonDown += OnPreviewMouseRightButtonDown;
         Tree.MouseRightButtonUp += OnMouseRightButtonUp;
         Tree.PreviewKeyDown += OnPreviewKeyDown;
+        Tree.MouseDoubleClick += OnMouseDoubleClick;
         ApplyLayout(sideBySide: false);
     }
 
@@ -168,6 +169,7 @@ internal partial class ConanExplorerControl : UserControl
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        ThreadHelper.ThrowIfNotOnUIThread();
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         if (key == Key.Apps || (key == Key.F10 && Keyboard.Modifiers == ModifierKeys.Shift))
         {
@@ -184,10 +186,26 @@ internal partial class ConanExplorerControl : UserControl
             _ = _explorer.RemoveAsync();
             e.Handled = true;
         }
+        else if (key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None
+            && (Keyboard.FocusedElement as TreeViewItem)?.DataContext is ExplorerNode node && _explorer.Activate(node))
+        {
+            e.Handled = true;
+        }
         else if (key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
         {
             // Visual Studio usually sends Ctrl+C to the window as Edit.Copy.
             _explorer.CopyReference();
+            e.Handled = true;
+        }
+    }
+
+    private void OnMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if (e.ChangedButton != MouseButton.Left) return;
+        if (FindAncestor<ToggleButton>(e.OriginalSource as DependencyObject) is not null) return; // the expander
+        if (ItemAt(e.OriginalSource) is { DataContext: ExplorerNode node } && _explorer.Activate(node))
+        {
             e.Handled = true;
         }
     }

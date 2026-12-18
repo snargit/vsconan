@@ -29,8 +29,16 @@ internal abstract class ObservableObject : INotifyPropertyChanged
 
 internal enum NodeKind
 {
-    /// <summary>Text in the tree, such as "Loading..." or an error. It is not a cache item.</summary>
+    /// <summary>Text in the tree, such as "Loading..." or an error. It cannot be selected.</summary>
     Message,
+    /// <summary>A top-level node: This Folder, Profiles or Local Cache.</summary>
+    Group,
+    /// <summary>Under This Folder: the install of the folder for one host profile.</summary>
+    InstalledProfile,
+    /// <summary>Under This Folder: a package in the dependency graph of an install.</summary>
+    Dependency,
+    /// <summary>Under Profiles: a profile in the Conan home.</summary>
+    Profile,
     /// <summary>A recipe name, which groups the references (versions, users and channels) that have it.</summary>
     Name,
     Reference,
@@ -40,8 +48,8 @@ internal enum NodeKind
 }
 
 /// <summary>
-/// A node in the Conan Explorer tree. A node that has a loader gets its children from Conan the
-/// first time it expands, and again after <see cref="Invalidate"/>. All members are for the UI thread.
+/// A node in the Conan Explorer tree. A node that has a loader gets its children the first time it
+/// expands, and again after <see cref="Invalidate"/>. All members are for the UI thread.
 /// </summary>
 internal sealed class ExplorerNode : ObservableObject
 {
@@ -80,6 +88,18 @@ internal sealed class ExplorerNode : ObservableObject
 
     public ConanPackageInfo? Package { get; private set; }
 
+    /// <summary>For a <see cref="NodeKind.Dependency"/> node, the package in the graph.</summary>
+    public InstallGraphNode? GraphNode { get; private set; }
+
+    /// <summary>For a <see cref="NodeKind.Dependency"/> node, how its parent requires it.</summary>
+    public InstallGraphRequirement? Requirement { get; private set; }
+
+    /// <summary>For a <see cref="NodeKind.InstalledProfile"/> node, the last good install, or null if there is none.</summary>
+    public InstalledGraph? Installed { get; private set; }
+
+    /// <summary>The profile name of a <see cref="NodeKind.Profile"/> or <see cref="NodeKind.InstalledProfile"/> node.</summary>
+    public string? ProfileName { get; private set; }
+
     /// <summary>True for the latest revision of a recipe or a package.</summary>
     public bool IsLatest { get; private set; }
 
@@ -88,7 +108,7 @@ internal sealed class ExplorerNode : ObservableObject
 
     public ObservableCollection<ExplorerNode> Children { get; } = new();
 
-    public Func<CancellationToken, Task<IReadOnlyList<ExplorerNode>>>? Loader { get; }
+    public Func<CancellationToken, Task<IReadOnlyList<ExplorerNode>>>? Loader { get; private set; }
 
     public bool IsLoaded { get; set; }
 
@@ -142,10 +162,76 @@ internal sealed class ExplorerNode : ObservableObject
         set => Set(ref _isInSelection, value);
     }
 
-    public bool IsCacheItem => Kind != NodeKind.Message;
+    /// <summary>True for every node except a message: the user can select it and see its details.</summary>
+    public bool IsSelectable => Kind != NodeKind.Message;
+
+    /// <summary>True for a node under Local Cache, which Remove from Cache can remove.</summary>
+    public bool IsCacheItem => Kind is NodeKind.Name or NodeKind.Reference or NodeKind.RecipeRevision or NodeKind.Package or NodeKind.PackageRevision;
+
+    /// <summary>The text that Copy puts on the clipboard: a reference, or the name of a profile. Null if the node has none.</summary>
+    public string? CopyText => Kind switch
+    {
+        NodeKind.Name => Key,
+        NodeKind.Reference or NodeKind.RecipeRevision or NodeKind.Package or NodeKind.PackageRevision => Item!.ToString(),
+        NodeKind.Dependency => GraphNode!.CacheItem?.ToString() ?? GraphNode.Reference,
+        NodeKind.Profile or NodeKind.InstalledProfile => ProfileName,
+        _ => null,
+    };
+
+    /// <summary>The cache item whose folder Open Folder opens. Null if the node has no folder in the cache.</summary>
+    public ConanCacheItem? FolderItem => Kind switch
+    {
+        NodeKind.Reference or NodeKind.RecipeRevision or NodeKind.Package or NodeKind.PackageRevision => Item,
+        NodeKind.Dependency => GraphNode!.CacheItem,
+        _ => null,
+    };
 
     public static ExplorerNode Message(string text, ImageMoniker icon) =>
         new(null, NodeKind.Message, "message:" + text, text, icon, null);
+
+    public static ExplorerNode Group(IExplorerNodeOwner owner, string key, string label, ImageMoniker icon) =>
+        new(owner, NodeKind.Group, key, label, icon, null) { _isExpanded = true };
+
+    public static ExplorerNode Profile(string name) =>
+        new(null, NodeKind.Profile, "profile:" + name, name, KnownMonikers.SettingsFile, null) { ProfileName = name };
+
+    /// <param name="loader">Gets the direct dependencies of the folder. Null if there is no install.</param>
+    public static ExplorerNode InstalledProfile(IExplorerNodeOwner owner, string profile, InstalledGraph? installed,
+        Func<CancellationToken, Task<IReadOnlyList<ExplorerNode>>>? loader) =>
+        new(owner, NodeKind.InstalledProfile, "installed:" + profile, profile, KnownMonikers.ConfigurationFile, loader)
+        {
+            ProfileName = profile,
+            Installed = installed,
+            Detail = installed is null
+                ? "not installed"
+                : $"{Count(installed.Graph.Packages.Count(), "package")}, {installed.Installed.ToLocalTime():yyyy-MM-dd HH:mm}",
+        };
+
+    /// <param name="loader">Gets the direct dependencies of the package. Null if it has none.</param>
+    public static ExplorerNode Dependency(IExplorerNodeOwner owner, string key, InstallGraphNode node, InstallGraphRequirement requirement,
+        Func<CancellationToken, Task<IReadOnlyList<ExplorerNode>>>? loader) =>
+        new(owner, NodeKind.Dependency, key, node.Reference, StateIcon(node), loader)
+        {
+            GraphNode = node,
+            Requirement = requirement,
+            Detail = node.State + (requirement.Build ? ", tool requirement" : requirement.Test ? ", test requirement" : string.Empty),
+        };
+
+    /// <summary>Sets the secondary text of a group, for example the number of references.</summary>
+    public void SetDetail(string? detail) => Detail = detail;
+
+    internal static string Count(int count, string noun) => count == 1 ? "1 " + noun : $"{count} {noun}s";
+
+    private static ImageMoniker StateIcon(InstallGraphNode node) => node.Binary switch
+    {
+        "Download" or "Update" => KnownMonikers.CloudDownload,
+        "Build" => KnownMonikers.BuildSelection,
+        "Skip" => KnownMonikers.StatusExcluded,
+        "Editable" or "EditableBuild" => KnownMonikers.EditDocument,
+        "Missing" or "Invalid" => KnownMonikers.StatusError,
+        "Platform" => KnownMonikers.Library,
+        _ => KnownMonikers.PackageReference,
+    };
 
     public static ExplorerNode Name(string name) =>
         new(null, NodeKind.Name, name, name, KnownMonikers.Package, null);
@@ -257,9 +343,28 @@ internal sealed class ExplorerNode : ObservableObject
         Revision = fresh.Revision;
         Package = fresh.Package;
         IsLatest = fresh.IsLatest;
+        GraphNode = fresh.GraphNode;
+        Requirement = fresh.Requirement;
+        Installed = fresh.Installed;
+        ProfileName = fresh.ProfileName;
         Label = fresh.Label;
         Detail = fresh.Detail;
         Icon = fresh.Icon;
+
+        // The loader of a This Folder node reads the graph that it was made with, so use the fresh loader.
+        var hadLoader = Loader is not null;
+        Loader = fresh.Loader;
+        if (Loader is null)
+        {
+            Children.Clear();
+            IsLoaded = false;
+        }
+        else if (!hadLoader)
+        {
+            Children.Clear();
+            Children.Add(Message("Loading...", KnownMonikers.Loading));
+            IsLoaded = false;
+        }
     }
 
     private static string? RevisionDetail(ConanRevision revision, bool latest)

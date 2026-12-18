@@ -9,9 +9,10 @@ public sealed class ProfileInstallResult
 {
     public ProfileInstallResult(
         string profile, int exitCode, string? presetsFile, string? errorOutput = null, CMakeUsage? cmakeUsage = null,
-        IReadOnlyList<string>? presetsFiles = null)
+        IReadOnlyList<string>? presetsFiles = null, InstallGraph? graph = null)
     {
         Profile = profile;
+        Graph = graph;
         ExitCode = exitCode;
         PresetsFile = presetsFile;
         PresetsFiles = presetsFiles ?? (presetsFile is null ? Array.Empty<string>() : new[] { presetsFile });
@@ -37,6 +38,9 @@ public sealed class ProfileInstallResult
 
     /// <summary>The find_package() names and targets of the direct dependencies, if the install succeeded and CMakeDeps listed them.</summary>
     public CMakeUsage? CMakeUsage { get; }
+
+    /// <summary>The dependency graph of the install, if it succeeded and Conan reported the graph.</summary>
+    public InstallGraph? Graph { get; }
 
     public bool Succeeded => ExitCode == 0;
 }

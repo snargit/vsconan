@@ -130,6 +130,13 @@ public sealed class ConanCli
         return result.StandardOutput.Trim();
     }
 
+    /// <summary>The file of a profile (<c>conan profile path</c>). Throws if the profile does not exist.</summary>
+    public async Task<string> ProfilePathAsync(string profile, CancellationToken cancellationToken)
+    {
+        var result = await RunCapturingErrorsAsync(new[] { "profile", "path", profile }, null, cancellationToken).ConfigureAwait(false);
+        return result.StandardOutput.Trim();
+    }
+
     /// <summary>
     /// Removes an item, and everything it contains, from the local cache (<c>conan remove -c</c>).
     /// A reference without a revision removes all its revisions. Conan's log goes to <paramref name="onOutput"/>.
@@ -230,7 +237,8 @@ public sealed class ConanCli
             presetsFile = Path.Combine(generatorsFolder, "CMakePresets.json");
         }
 
-        return new ProfileInstallResult(request.HostProfile, result.ExitCode, presetsFile, cmakeUsage: usage.Result);
+        return new ProfileInstallResult(request.HostProfile, result.ExitCode, presetsFile, cmakeUsage: usage.Result,
+            graph: InstallGraph.Parse(result.StandardOutput));
     }
 
     internal static IReadOnlyList<string> ParseProfileList(string json)

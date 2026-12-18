@@ -274,6 +274,10 @@ public sealed class DependencySync
             state.CMakeUsage = RememberCMakeUsage(state.CMakeUsage, settings.HostProfiles, results);
             state.Save(directory);
 
+            InstallGraphStore
+                .Remember(InstallGraphStore.Load(directory), settings.HostProfiles, settings.BuildProfile, results, DateTimeOffset.UtcNow)
+                .Save(directory);
+
             return new SyncResult(allSucceeded ? SyncOutcome.Installed : SyncOutcome.PartiallyFailed, results);
         }
         finally

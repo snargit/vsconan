@@ -27,10 +27,10 @@
   </UserControl.Resources>
 
   <DockPanel>
-    <!-- The Conan home, the number of references, and any problem with Conan. -->
+    <!-- The Conan home, the progress of a refresh, and any problem with Conan. -->
     <StackPanel DockPanel.Dock="Top" Margin="4,3,4,3">
       <TextBlock Text="{Binding HomeText}" ToolTip="{Binding HomeText}" TextTrimming="CharacterEllipsis" />
-      <TextBlock Text="{Binding StatusText}"
+      <TextBlock Text="{Binding StatusText}" Visibility="{Binding StatusText, Converter={StaticResource VisibleIfSet}}"
                  Foreground="{DynamicResource {x:Static vsui:EnvironmentColors.SystemGrayTextBrushKey}}" />
       <DockPanel Margin="0,3,0,0" Visibility="{Binding ErrorText, Converter={StaticResource VisibleIfSet}}">
         <imaging:CrispImage DockPanel.Dock="Left" Width="16" Height="16" VerticalAlignment="Top" Margin="0,0,4,0"
@@ -49,7 +49,7 @@
                 theming:ImageThemingUtilities.ImageBackgroundColor="{Binding Background, RelativeSource={RelativeSource Self}, Converter={StaticResource BrushToColor}}"
                 VirtualizingPanel.IsVirtualizing="True"
                 VirtualizingPanel.VirtualizationMode="Recycling"
-                AutomationProperties.Name="Conan cache">
+                AutomationProperties.Name="Conan Explorer">
         <TreeView.Resources>
           <!-- The tree's own selection highlight, in the theme's colours. -->
           <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="{DynamicResource {x:Static vsui:TreeViewColors.SelectedItemActiveColorKey}}" />

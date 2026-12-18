@@ -54,7 +54,10 @@ public sealed class VsConanPackage : AsyncPackage
                 explorer.CopyReference();
                 return Task.CompletedTask;
             },
-            () => explorer.CanCopyReference);
+            () => explorer.CanCopyReference,
+            text: () => explorer.CopyCommandText);
+        AddExplorerCommand(commandService, PackageIds.ExplorerOpenProfile, explorer.OpenProfileAsync, () => explorer.CanOpenProfile,
+            visible: () => explorer.CanOpenProfile);
 
         _solution = (IVsSolution?)await GetServiceAsync(typeof(SVsSolution))
             ?? throw new InvalidOperationException("SVsSolution is unavailable.");
@@ -77,18 +80,29 @@ public sealed class VsConanPackage : AsyncPackage
             && inOpenFolder is true
             && ErrorHandler.Succeeded(_solution.GetSolutionInfo(out var folder, out _, out _)))
         {
+            events.SetOpenFolder(folder);
             explorer.SetFolder(folder);
             _ = JoinableTaskFactory.RunAsync(() => controller.OnFolderOpenedAsync(folder, DisposalToken));
         }
     }
 
-    /// <summary>A Conan Explorer command. These work without a folder open, so they are always visible.</summary>
-    private void AddExplorerCommand(OleMenuCommandService commandService, int id, Func<Task> execute, Func<bool>? enabled = null)
+    /// <summary>
+    /// A Conan Explorer command. These work without a folder open, so they are visible unless
+    /// <paramref name="visible"/> says otherwise. <paramref name="text"/> gives the text of a command
+    /// whose text changes (TextChanges in the .vsct file).
+    /// </summary>
+    private void AddExplorerCommand(OleMenuCommandService commandService, int id, Func<Task> execute, Func<bool>? enabled = null,
+        Func<bool>? visible = null, Func<string>? text = null)
     {
         var command = new OleMenuCommand((_, _) => _ = JoinableTaskFactory.RunAsync(execute), new CommandID(PackageGuids.CommandSet, id));
-        if (enabled is not null)
+        if (enabled is not null || visible is not null || text is not null)
         {
-            command.BeforeQueryStatus += (_, _) => command.Enabled = enabled();
+            command.BeforeQueryStatus += (_, _) =>
+            {
+                if (enabled is not null) command.Enabled = enabled();
+                if (visible is not null) command.Visible = visible();
+                if (text is not null) command.Text = text();
+            };
         }
 
         commandService.AddCommand(command);
